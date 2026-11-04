@@ -86,6 +86,20 @@ function openInVSCode(url) {
 }
 
 /**
+ * 在插件内打开作者主页
+ * @param {string} url 作者主页URL
+ */
+function openAuthorPage(url) {
+  if (typeof event !== 'undefined' && event && event.preventDefault) {
+    event.preventDefault(); // 阻止默认点击行为，免得又被浏览器打开
+  }
+  vscode.postMessage({
+    command: 'openAuthorPage',
+    url: url
+  });
+}
+
+/**
  * 更新导航信息
  * @param {number} loadedCount 已加载回答数
  * @param {number} totalCount 总回答数

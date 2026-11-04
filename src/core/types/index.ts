@@ -83,6 +83,9 @@ export interface ContentStore {
 
     /** 知乎的Cookie */
     cookie: string;
+
+    /** 作者主页缓存（key 为作者 token，正文页的上下篇切换也会读它） */
+    author: Map<string, AuthorStoreEntry>;
   };
 }
 
@@ -161,6 +164,66 @@ export interface LinkItem {
   };
   /** 投票状态：1(赞同), -1(反对), 0 或 undefined(未投票) */
   voteStatus?: 1 | -1 | 0;
+  /** 赞同数（作者主页等列表卡片展示用） */
+  voteupCount?: number;
+  /** 评论数（作者主页等列表卡片展示用） */
+  commentCount?: number;
+  /** 发布时间（秒级时间戳，作者主页等列表卡片展示用） */
+  createdTime?: number;
+  /** 作者 token（仅作者主页来源有值，用于上下篇切换时定位列表） */
+  authorToken?: string;
+  /** 作者主页里的内容类型（仅作者主页来源有值） */
+  authorTab?: "answer" | "article";
+}
+
+/** 作者主页资料 */
+export interface AuthorProfile {
+  /** 作者 token（主页 URL 最后一段，如 tongsanpang） */
+  token: string;
+  /** 昵称 */
+  name: string;
+  /** 头像 */
+  avatar: string;
+  /** 一句话签名 */
+  signature: string;
+  /** 是否已关注 */
+  isFollowing: boolean;
+  /** 回答数 */
+  answerCount: number;
+  /** 文章数 */
+  articleCount: number;
+  /** 粉丝数 */
+  followerCount: number;
+  /** 关注数 */
+  followingCount: number;
+  /** 主页完整 URL */
+  url: string;
+}
+
+/** 作者主页里某一类内容的分页状态 */
+export interface AuthorListPage {
+  /** 已加载的内容 */
+  list: LinkItem[];
+  /** 下一次请求的 offset */
+  offset: number;
+  /** 是否已经到底 */
+  isEnd: boolean;
+  /** 是否正在加载 */
+  isLoading: boolean;
+  /** 总条数 */
+  totals: number;
+}
+
+/** 一个作者面板的缓存数据 */
+export interface AuthorStoreEntry {
+  /** 作者 token */
+  token: string;
+  /** 作者资料 */
+  profile: AuthorProfile | null;
+  /** 回答列表 */
+  answers: AuthorListPage;
+  /** 文章列表 */
+  articles: AuthorListPage;
 }
 
 /** 页面数据结构 */
@@ -178,7 +241,7 @@ export interface WebViewItem {
   /** 是否已加载 */
   isLoaded: boolean;
   /** 来源类型 - 新增字段 */
-  sourceType: "collection" | "recommend" | "hot" | "search" | "inner-link" | "follow" | "thought";
+  sourceType: "collection" | "recommend" | "hot" | "search" | "inner-link" | "follow" | "thought" | "author";
   /** 原始链接项数据 - 新增字段，用于查找列表位置 */
   originalItem: LinkItem;
   /** 收藏夹ID - 仅当sourceType为collection时有效 */

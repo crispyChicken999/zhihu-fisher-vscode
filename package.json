@@ -245,6 +245,11 @@
         "icon": "$(link)"
       },
       {
+        "command": "zhihu-fisher.openAuthorPage",
+        "title": "打开作者主页",
+        "icon": "$(account)"
+      },
+      {
         "command": "zhihu-fisher.refreshMyCollections",
         "title": "刷新我创建的收藏夹",
         "icon": "$(refresh)"

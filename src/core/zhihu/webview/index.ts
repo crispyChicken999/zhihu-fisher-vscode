@@ -28,7 +28,8 @@ export class WebviewManager {
       | "search"
       | "inner-link"
       | "follow"
-      | "thought" = "recommend",
+      | "thought"
+      | "author" = "recommend",
     collectionId?: string,
   ): Promise<void> {
     // 提取基础ID和内容类型
@@ -2011,7 +2012,7 @@ export class WebviewManager {
       const collectionId = webviewItem.collectionId;
 
       // 根据来源类型获取对应的列表
-      const list = this.getListBySourceType(sourceType, collectionId);
+      const list = this.getListBySourceType(sourceType, collectionId, webviewItem);
       if (!list) {
         vscode.window.showErrorMessage(
           "未找到对应的列表数据，列表可能已经刷新了",
@@ -2063,7 +2064,7 @@ export class WebviewManager {
       const collectionId = webviewItem.collectionId;
 
       // 根据来源类型获取对应的列表
-      const list = this.getListBySourceType(sourceType, collectionId);
+      const list = this.getListBySourceType(sourceType, collectionId, webviewItem);
       if (!list) {
         vscode.window.showErrorMessage(
           "未找到对应的列表数据，列表可能已经刷新了",
@@ -2104,8 +2105,10 @@ export class WebviewManager {
       | "search"
       | "inner-link"
       | "follow"
-      | "thought",
+      | "thought"
+      | "author",
     collectionId?: string,
+    webviewItem?: WebViewItem,
   ): LinkItem[] | null {
     switch (sourceType) {
       case "hot":
@@ -2118,6 +2121,20 @@ export class WebviewManager {
         return Store.Zhihu.follow.list;
       case "thought":
         return Store.Zhihu.follow.list; // 想法也来自关注列表
+      case "author": {
+        // 作者主页来源：用打开时记下的作者 token + tab 找回对应列表
+        const authorToken = webviewItem?.originalItem?.authorToken;
+        if (!authorToken) {
+          return null;
+        }
+        const entry = Store.Zhihu.author.get(authorToken);
+        if (!entry) {
+          return null;
+        }
+        return webviewItem?.originalItem?.authorTab === "article"
+          ? entry.articles.list
+          : entry.answers.list;
+      }
       case "collection":
         // 收藏夹的处理比较复杂，需要特殊处理
         return this.getCollectionItemsList(collectionId);
@@ -2228,7 +2245,7 @@ export class WebviewManager {
       // 2. 获取列表和位置信息（在关闭webview之前获取）
       const originalItem = webviewItem.originalItem;
       const collectionId = webviewItem.collectionId;
-      const list = this.getListBySourceType(sourceType, collectionId);
+      const list = this.getListBySourceType(sourceType, collectionId, webviewItem);
       if (!list) {
         vscode.window.showErrorMessage(
           "未找到对应的列表数据，列表可能已经刷新了",
@@ -3410,6 +3427,14 @@ export class WebviewManager {
           await this.handleOpenZhihuLink(message.url);
           break;
 
+        case "openAuthorPage":
+          // 处理「在插件内打开作者主页」的请求
+          await vscode.commands.executeCommand(
+            "zhihu-fisher.openAuthorPage",
+            message.url,
+          );
+          break;
+
         case "switchAnswerSort":
           // 处理回答排序切换请求
           await this.handleSwitchAnswerSort(
@@ -4249,6 +4274,16 @@ export class WebviewManager {
   /** 处理在VSCode中打开知乎链接的请求 */
   private static async handleOpenZhihuLink(url: string): Promise<void> {
     try {
+      // 作者主页走专门的作者页，不要当成内容页处理
+      const peopleMatch = url.match(/zhihu\.com\/people\/([^/?#]+)/);
+      if (peopleMatch) {
+        await vscode.commands.executeCommand(
+          "zhihu-fisher.openAuthorPage",
+          `https://www.zhihu.com/people/${peopleMatch[1]}`,
+        );
+        return;
+      }
+
       // 从URL创建LinkItem
       const linkItem = this.createLinkItemFromUrl(url);
       if (linkItem) {

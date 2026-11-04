@@ -47,5 +47,6 @@ export const Store: ContentStore = {
       },
     },
     cookie: "",
+    author: new Map(),
   },
 };

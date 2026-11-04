@@ -190,6 +190,7 @@ export const commentsCss = `
 .zhihu-comment-author-name a {
   color: var(--vscode-textLink-foreground);
   text-decoration: none;
+  cursor: pointer;
 }
 
 .zhihu-comment-author-name a:hover {

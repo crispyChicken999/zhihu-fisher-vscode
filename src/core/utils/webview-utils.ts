@@ -21,7 +21,8 @@ export class WebViewUtils {
       | "search"
       | "inner-link"
       | "follow"
-      | "thought",
+      | "thought"
+      | "author",
     contentType: "article" | "answer",
     answerId?: string,
     collectionId?: string,

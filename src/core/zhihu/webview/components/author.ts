@@ -58,7 +58,7 @@ export class AuthorComponent implements Component {
     // 如果有作者头像，显示头像
     if (this.author.avatar) {
       authorHTML += `
-        <div class="author-avatar" onclick="openPage('${authorUrl}')">
+        <div class="author-avatar" onclick="openAuthorPage('${authorUrl}')">
           <img src="${authorAvatar}" alt="${this.escapeHtml(
         authorName
       )}" referrerpolicy="no-referrer" />
@@ -67,11 +67,11 @@ export class AuthorComponent implements Component {
     }
 
     // 作者名称和简介
-    // 如果有作者URL，将作者名字设为可点击链接
+    // 如果有作者URL，将作者名字设为可点击链接（在插件内的作者主页打开）
     const authorTitleHtml = `<div class="author-name">
       ${
         authorUrl
-          ? `<a href="${authorUrl}" class="author-link">${this.escapeHtml(
+          ? `<a class="author-link" data-author-url="${authorUrl}" onclick="openAuthorPage('${authorUrl}'); return false;" title="点击在插件内查看作者主页">${this.escapeHtml(
               authorName
             )}</a>`
           : this.escapeHtml(authorName) || '神秘人'
@@ -160,7 +160,7 @@ export class AuthorComponent implements Component {
                         referrerpolicy="no-referrer" />
                     <div class="author-text-info">
                       <div class="author-popover-name">
-                        <a href="${this.author.url || "#"}" class="author-link" target="_blank" rel="noopener noreferrer" title="点击查看作者主页">
+                        <a class="author-link" onclick="openAuthorPage('${this.author.url || ""}'); return false;" title="点击在插件内查看作者主页">
                           ${this.escapeHtml(authorName)}
                         </a>
                       </div>

@@ -555,17 +555,17 @@ export class CommentsComponent implements Component {
       authorDisplayHtml = `
         <div class="zhihu-comment-author">
           <div class="zhihu-comment-author-name zhihu-reply-chain">
-            <a href="${authorUrl}" title="『${authorName}』&#010签名：${
+            <a onclick="openAuthorPage('${authorUrl}'); return false;" title="『${authorName}』&#010签名：${
         authorHeadline !== "" ? authorHeadline : "神秘人，没有留下签名哦🤔"
-      }&#010(点击前往主页)">${authorName}</a>
+      }&#010(点击在插件内查看主页)">${authorName}</a>
             ${authorTagsHtml}
             <span class="reply-arrow" title="向...回复">→</span>
             <img class="zhihu-reply-to-avatar" src="${replyToAvatarUrl}" alt="${replyToAuthorName}" referrerpolicy="no-referrer">
-            <a href="${replyToAuthorUrl}" title="『${replyToAuthorName}』&#010签名：${
+            <a onclick="openAuthorPage('${replyToAuthorUrl}'); return false;" title="『${replyToAuthorName}』&#010签名：${
         replyToAuthorHeadline !== ""
           ? replyToAuthorHeadline
           : "神秘人，没有留下签名哦🤔"
-      }&#010(点击前往主页)">${replyToAuthorName}</a>
+      }&#010(点击在插件内查看主页)">${replyToAuthorName}</a>
           </div>
         </div>
       `;
@@ -574,9 +574,9 @@ export class CommentsComponent implements Component {
       authorDisplayHtml = `
         <div class="zhihu-comment-author">
           <div class="zhihu-comment-author-name">
-            <a href="${authorUrl}" title="『${authorName}』&#010签名：${
+            <a onclick="openAuthorPage('${authorUrl}'); return false;" title="『${authorName}』&#010签名：${
         authorHeadline !== "" ? authorHeadline : "神秘人，没有留下签名哦🤔"
-      }&#010(点击前往主页)">${authorName}</a>
+      }&#010(点击在插件内查看主页)">${authorName}</a>
             ${authorTagsHtml}
           </div>
           ${
@@ -695,15 +695,15 @@ export class CommentsComponent implements Component {
                   childAuthorHeadline !== ""
                     ? childAuthorHeadline
                     : "神秘人，没有留下签名哦🤔"
-                }&#010(点击前往主页)">${childAuthorName}</a>
+                }&#010(点击在插件内查看主页)">${childAuthorName}</a>
                       ${childAuthorTagsHtml}
                       <span class="reply-arrow" title="向...回复">→</span>
                       <img class="zhihu-reply-to-avatar" src="${replyToAvatarUrl}" alt="${replyToAuthorName}" referrerpolicy="no-referrer">
-                      <a href="${replyToAuthorUrl}" title="『${replyToAuthorName}』&#010签名：${
+                      <a onclick="openAuthorPage('${replyToAuthorUrl}'); return false;" title="『${replyToAuthorName}』&#010签名：${
                   replyToAuthorHeadline !== ""
                     ? replyToAuthorHeadline
                     : "神秘人，没有留下签名哦🤔"
-                }&#010(点击前往主页)">${replyToAuthorName}</a>
+                }&#010(点击在插件内查看主页)">${replyToAuthorName}</a>
                     </div>
                   </div>
                 `;
@@ -716,7 +716,7 @@ export class CommentsComponent implements Component {
                   childAuthorHeadline !== ""
                     ? childAuthorHeadline
                     : "神秘人，没有留下签名哦🤔"
-                }&#010(点击前往主页)">${childAuthorName}</a>
+                }&#010(点击在插件内查看主页)">${childAuthorName}</a>
                       ${childAuthorTagsHtml}
                     </div>
                     ${
@@ -1008,17 +1008,17 @@ export class ChildCommentsModalComponent implements Component {
       parentAuthorDisplayHtml = `
         <div class="zhihu-comment-author">
           <div class="zhihu-comment-author-name zhihu-reply-chain">
-            <a href="${authorUrl}" title="『${authorName}』&#010签名：${
+            <a onclick="openAuthorPage('${authorUrl}'); return false;" title="『${authorName}』&#010签名：${
         authorHeadline !== "" ? authorHeadline : "神秘人，没有留下签名哦🤔"
-      }&#010(点击前往主页)">${authorName}</a>
+      }&#010(点击在插件内查看主页)">${authorName}</a>
             ${parentAuthorTagsHtml}
             <span class="reply-arrow" title="向...回复">→</span>
             <img class="zhihu-reply-to-avatar" src="${replyToAvatarUrl}" alt="${replyToAuthorName}" referrerpolicy="no-referrer">
-            <a href="${replyToAuthorUrl}" title="『${replyToAuthorName}』&#010签名：${
+            <a onclick="openAuthorPage('${replyToAuthorUrl}'); return false;" title="『${replyToAuthorName}』&#010签名：${
         replyToAuthorHeadline !== ""
           ? replyToAuthorHeadline
           : "神秘人，没有留下签名哦🤔"
-      }&#010(点击前往主页)">${replyToAuthorName}</a>
+      }&#010(点击在插件内查看主页)">${replyToAuthorName}</a>
           </div>
         </div>
       `;
@@ -1027,9 +1027,9 @@ export class ChildCommentsModalComponent implements Component {
       parentAuthorDisplayHtml = `
         <div class="zhihu-comment-author">
           <div class="zhihu-comment-author-name">
-            <a href="${authorUrl}" title="『${authorName}』&#010签名：${
+            <a onclick="openAuthorPage('${authorUrl}'); return false;" title="『${authorName}』&#010签名：${
         authorHeadline !== "" ? authorHeadline : "神秘人，没有留下签名哦🤔"
-      }&#010(点击前往主页)">${authorName}</a>
+      }&#010(点击在插件内查看主页)">${authorName}</a>
             ${parentAuthorTagsHtml}
           </div>
           ${
@@ -1128,15 +1128,15 @@ export class ChildCommentsModalComponent implements Component {
             childAuthorHeadline !== ""
               ? childAuthorHeadline
               : "神秘人，没有留下签名哦🤔"
-          }&#010(点击前往主页)">${childAuthorName}</a>
+          }&#010(点击在插件内查看主页)">${childAuthorName}</a>
                 ${childAuthorTagsHtml}
                 <span class="reply-arrow" title="向...回复">→</span>
                 <img class="zhihu-reply-to-avatar" src="${replyToAvatarUrl}" alt="${replyToAuthorName}" referrerpolicy="no-referrer">
-                <a href="${replyToAuthorUrl}" title="『${replyToAuthorName}』&#010签名：${
+                <a onclick="openAuthorPage('${replyToAuthorUrl}'); return false;" title="『${replyToAuthorName}』&#010签名：${
             replyToAuthorHeadline !== ""
               ? replyToAuthorHeadline
               : "神秘人，没有留下签名哦🤔"
-          }&#010(点击前往主页)">${replyToAuthorName}</a>
+          }&#010(点击在插件内查看主页)">${replyToAuthorName}</a>
               </div>
             </div>
           `;
@@ -1149,7 +1149,7 @@ export class ChildCommentsModalComponent implements Component {
             childAuthorHeadline !== ""
               ? childAuthorHeadline
               : "神秘人，没有留下签名哦🤔"
-          }&#010(点击前往主页)">${childAuthorName}</a>
+          }&#010(点击在插件内查看主页)">${childAuthorName}</a>
                 ${childAuthorTagsHtml}
               </div>
               ${
@@ -2869,9 +2869,10 @@ export class CommentsUtils {
 
       // 检查路径模式
       if (hostname === "www.zhihu.com") {
-        // 匹配 /question/xxx 或 /question/xxx/answer/xxx 或 /pin/xxx
+        // 匹配 /question/xxx 或 /question/xxx/answer/xxx 或 /pin/xxx 或 /people/xxx（作者主页）
         return /^\/question\/\d+(?:\/answer\/\d+)?(?:\/|$)/.test(pathname) ||
-               /^\/pin\/\d+(?:\/|$)/.test(pathname);
+               /^\/pin\/\d+(?:\/|$)/.test(pathname) ||
+               /^\/people\/[^/]+(?:\/|$)/.test(pathname);
       }
 
       if (hostname === "zhuanlan.zhihu.com") {
