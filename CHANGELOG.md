@@ -2,7 +2,7 @@
 
 本文档记录了"知乎摸鱼"(Zhihu Fisher) VS Code 扩展的所有重要更改。
 
-## [Unreleased]
+## [0.8.8] - 2026-12-04
 
 ### Bug Fixes
 
