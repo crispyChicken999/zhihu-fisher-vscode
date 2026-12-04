@@ -484,6 +484,24 @@ export class PuppeteerManager {
   }
 
   /**
+   * 删除浏览器中指定名称的 Cookie
+   * 用于清理失效的 __zse_ck 签名，让知乎重新下发挑战并生成新签名。
+   * @param name Cookie 名称
+   */
+  static async clearCookieByName(name: string): Promise<void> {
+    const browser = Store.browserInstance;
+    if (!browser) {
+      return;
+    }
+    try {
+      await browser.deleteMatchingCookies({ name });
+      console.log(`已清除浏览器 Cookie: ${name}`);
+    } catch (error) {
+      console.warn(`清除浏览器 Cookie ${name} 失败:`, error);
+    }
+  }
+
+  /**
    * 创建延时Promise
    */
   static delay(ms: number): Promise<void> {

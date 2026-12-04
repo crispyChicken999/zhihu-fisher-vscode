@@ -4,6 +4,7 @@ import * as Puppeteer from "puppeteer";
 
 export class CookieManager {
   static isAlerting: boolean = false; // 是否正在提醒更新cookie
+  private static isSyncingZseCk: boolean = false; // 是否正在从浏览器同步签名cookie
 
   // 加载已保存的cookie
   static loadCookie(): void {
@@ -285,6 +286,117 @@ export class CookieManager {
       }
     }
     return result;
+  }
+
+  /**
+   * 从 cookie 字符串中读取指定字段（同步版本，不会截断包含 "=" 的值）
+   * @param cookie cookie字符串
+   * @param key 字段名
+   */
+  static getCookieValueFromString(cookie: string, key: string): string | null {
+    if (!cookie) {
+      return null;
+    }
+    for (const pair of cookie.split(";")) {
+      const index = pair.indexOf("=");
+      if (index === -1) {
+        continue;
+      }
+      if (pair.slice(0, index).trim() === key) {
+        return pair.slice(index + 1).trim();
+      }
+    }
+    return null;
+  }
+
+  /**
+   * 更新 cookie 字符串中的指定字段，不存在则追加
+   * @param cookie 原始cookie字符串
+   * @param key 字段名
+   * @param value 字段值
+   */
+  static upsertCookieValue(cookie: string, key: string, value: string): string {
+    const pairs = cookie
+      .split(";")
+      .map((pair) => pair.trim())
+      .filter(Boolean);
+
+    let replaced = false;
+    const nextPairs = pairs.map((pair) => {
+      const index = pair.indexOf("=");
+      const name = index === -1 ? pair : pair.slice(0, index).trim();
+      if (name === key) {
+        replaced = true;
+        return `${key}=${value}`;
+      }
+      return pair;
+    });
+
+    if (!replaced) {
+      nextPairs.push(`${key}=${value}`);
+    }
+    return nextPairs.join("; ");
+  }
+
+  /**
+   * 从浏览器（Puppeteer）同步最新的 __zse_ck 签名 cookie 到配置中。
+   *
+   * 知乎的 zse-ck 挑战由浏览器执行 JS 完成，挑战通过后浏览器里会拿到新的 __zse_ck，
+   * 但扩展保存的 cookie 不会自动更新。不同步的话，扩展宿主 fetch 会一直带着旧签名，
+   * 在触发挑战的网络环境下持续 403。
+   *
+   * @returns 是否发生了更新
+   */
+  static async syncZseCkFromBrowser(): Promise<boolean> {
+    if (CookieManager.isSyncingZseCk) {
+      return false;
+    }
+    const browser = Store.browserInstance;
+    if (!browser) {
+      return false;
+    }
+
+    CookieManager.isSyncingZseCk = true;
+    try {
+      const cookies = await browser.cookies();
+      // 优先取服务端下发的域 Cookie（.zhihu.com），避免拿到扩展自己种下的 host-only 旧值
+      const zseCkCookies = cookies.filter(
+        (cookie) => cookie.name === "__zse_ck",
+      );
+      const zseCk =
+        zseCkCookies.find((cookie) => cookie.domain.startsWith(".")) ??
+        zseCkCookies[0];
+      if (!zseCk?.value) {
+        return false;
+      }
+
+      const currentCookie = CookieManager.getCookie();
+      if (!currentCookie) {
+        return false;
+      }
+
+      const currentValue = CookieManager.getCookieValueFromString(
+        currentCookie,
+        "__zse_ck",
+      );
+      if (currentValue === zseCk.value) {
+        return false;
+      }
+
+      Store.Zhihu.cookie = CookieManager.upsertCookieValue(
+        currentCookie,
+        "__zse_ck",
+        zseCk.value,
+      );
+      await CookieManager.saveCookie();
+      console.log("已从浏览器同步最新的 __zse_ck 签名 Cookie");
+      return true;
+    } catch (error) {
+      console.warn("从浏览器同步 __zse_ck 失败:", error);
+      return false;
+    } finally {
+      CookieManager.isSyncingZseCk = false;
+    }
   }
 
   /**

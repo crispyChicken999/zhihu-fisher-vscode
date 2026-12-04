@@ -3,6 +3,7 @@ import * as cheerio from "cheerio";
 import { Store } from "../../stores";
 import { CookieManager } from "../cookie";
 import { PuppeteerManager } from "../puppeteer";
+import { ZhihuChallengeError, ZhihuRequest } from "../request";
 import { StatusTreeItem, TreeItem, LinkItem } from "../../types";
 import { TooltipContents } from "../../utils/tooltip-contents";
 
@@ -131,12 +132,16 @@ export class sidebarHotListDataProvider
 
       const errorMsg = error instanceof Error ? error.message : String(error);
       console.error("加载知乎热榜失败:", errorMsg);
+      if (error instanceof ZhihuChallengeError) {
+        // 人机验证/风控拦截：给出可操作的提示，而不是静默失败
+        vscode.window.showErrorMessage(`加载知乎热榜失败: ${errorMsg}`);
+      }
     } finally {
       this.updateTitle(); // 更新侧边栏标题
     }
   }
 
-  /** 实际获取热榜的方法（使用 fetch 请求代替 Puppeteer，避免与推荐页面冲突） */
+  /** 实际获取热榜的方法（fetch 快路径 + Puppeteer 整页回退，兼顾速度与 403 容错） */
   async getHotList() {
     // 设置加载状态
     Store.Zhihu.hot.isLoading = true;
@@ -162,7 +167,7 @@ export class sidebarHotListDataProvider
 
     try {
       console.log("通过 fetch 请求加载热榜页面...");
-      const response = await fetch("https://www.zhihu.com/hot", {
+      const response = await ZhihuRequest.fetch("https://www.zhihu.com/hot", {
         method: "GET",
         headers: {
           Accept:
@@ -183,27 +188,32 @@ export class sidebarHotListDataProvider
           "User-Agent":
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.6261.95 Safari/537.36",
         },
+        // 热榜需要整页渲染，命中挑战时用下面的 Puppeteer 回退，而不是临时页面 fetch
+        allowBrowserFallback: false,
       });
 
-      console.log(`热榜页面请求状态: ${response.status}`);
+      console.log(
+        `热榜页面请求状态: ${response.status}${
+          response.viaPage ? "（浏览器上下文）" : ""
+        }`
+      );
 
-      if (response.status === 403) {
-        console.log("热榜请求被403拦截，Cookie可能已失效");
-        CookieManager.promptForNewCookie("您的知乎Cookie可能已失效，请更新");
-        throw new Error("知乎Cookie存在问题，请求被拦截(403)");
+      let responseData = response.text;
+
+      // 命中 EdgeOne 的 zse-ck 人机验证或风控时，回退到 Puppeteer 让浏览器自己完成挑战
+      if (response.isChallenge || response.status === 403) {
+        console.log(
+          "热榜请求命中知乎人机验证/风控，回退到 Puppeteer 浏览器加载热榜页面..."
+        );
+        responseData = await this.fetchHotPageViaBrowser();
+      } else if (!response.ok) {
+        throw new Error(`请求热榜页面失败: ${response.status}`);
       }
 
-      if (!response.ok) {
-        throw new Error(`请求热榜页面失败: ${response.status} ${response.statusText}`);
-      }
-
-      const responseData = await response.text();
       const $ = cheerio.load(responseData);
 
-      // 检查是否有登录墙或验证码
-      const isNeedLogin = !!$(".SignFlow-submitButton").length;
-
-      if (isNeedLogin) {
+      // 登录墙：只有明确是登录/验证码页面时才提示更新 Cookie，避免把风控误报成 Cookie 失效
+      if ($(".SignFlow-submitButton").length > 0) {
         console.log("检测到登录墙或验证码");
         if (cookie) {
           console.log("Cookie可能已失效，需要更新");
@@ -302,6 +312,45 @@ export class sidebarHotListDataProvider
       Store.Zhihu.hot.isLoading = false;
       throw error;
     }
+  }
+
+  /**
+   * 回退方案：用 Puppeteer 打开热榜页，让浏览器自己完成 zse-ck 人机验证。
+   * 0.7.6 及之前的实现就是这种方式，对 403 有天然的容错能力。
+   * @returns 热榜页面 HTML
+   */
+  private async fetchHotPageViaBrowser(): Promise<string> {
+    // 调试模式下浏览器可见，给用户留出完成安全验证（滑块）的时间
+    const isDebugMode = PuppeteerManager.isDebugModeEnabled();
+    const result = await ZhihuRequest.fetchHtmlPageViaBrowser(
+      "https://www.zhihu.com/hot",
+      {
+        readySelector: ".HotList-list, section.HotItem",
+        timeoutMs: isDebugMode ? 60000 : 20000,
+      }
+    );
+
+    if (result.state === "login") {
+      console.log("浏览器加载热榜时检测到登录墙");
+      CookieManager.promptForNewCookie("您的知乎Cookie可能已过期，请更新");
+      throw new Error("知乎Cookie已失效，请更新");
+    }
+    if (result.state === "unhuman") {
+      throw new ZhihuChallengeError(
+        "知乎要求完成安全验证（滑块/人机验证）。请开启调试模式（zhihu-fisher.debugMode）后重试，并在弹出的浏览器窗口中完成验证。"
+      );
+    }
+    if (result.state !== "ready") {
+      throw new ZhihuChallengeError(
+        "知乎热榜触发了人机验证（zse-ck），浏览器未能自动通过。请检查代理/VPN 设置，或开启调试模式后重试。"
+      );
+    }
+    if (ZhihuRequest.isZseCkChallenge(result.html)) {
+      throw new ZhihuChallengeError(
+        "知乎热榜仍在人机验证中，请稍后重试；若持续失败，请检查代理/VPN 设置。"
+      );
+    }
+    return result.html;
   }
 
   // 清空热榜列表

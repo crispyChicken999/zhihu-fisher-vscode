@@ -1,9 +1,11 @@
 import * as vscode from "vscode";
 import * as cheerio from "cheerio";
+import * as Puppeteer from "puppeteer";
 import { Store } from "../../../stores";
 import { CommentItem } from "../../../types";
 import { WebViewItem } from "../../../types";
-import { CookieManager } from "../../cookie";
+import { PuppeteerManager } from "../../puppeteer";
+import { ZhihuChallengeError, ZhihuRequest } from "../../request";
 import { Component, RenderOptions } from "./base";
 
 /**
@@ -1253,11 +1255,17 @@ export class CommentsManager {
   /**
    * 生成评论关闭的HTML提示
    * @param message 自定义消息，如果不提供则使用默认消息
+   * @param options 可选的标题与操作按钮HTML
    * @returns 评论关闭的HTML字符串
    */
-  private static generateCommentClosedHtml(message?: string): string {
+  private static generateCommentClosedHtml(
+    message?: string,
+    options: { title?: string; actionHtml?: string } = {}
+  ): string {
     const defaultMessage = "该内容的作者已关闭评论功能";
     const displayMessage = message || defaultMessage;
+    const title = options.title || "评论区已关闭";
+    const actionHtml = options.actionHtml || "";
 
     return `
       <div class="zhihu-comments-container">
@@ -1267,8 +1275,9 @@ export class CommentsManager {
               <path d="M18 6L6 18M6 6l12 12"/>
             </svg>
           </div>
-          <h3>评论区已关闭</h3>
+          <h3>${title}</h3>
           <div class="closed-message">${displayMessage}</div>
+          ${actionHtml}
         </div>
       </div>
       <style>
@@ -1304,13 +1313,41 @@ export class CommentsManager {
   }
 
   /**
+   * 生成人机验证拦截的HTML提示（评论区）
+   * @param answerId 回答/文章/想法ID，用于重新加载
+   * @param message 自定义消息
+   */
+  private static generateCommentChallengeHtml(
+    answerId: string,
+    message?: string
+  ): string {
+    return this.generateCommentClosedHtml(
+      message || "知乎触发了人机验证（zse-ck），评论加载被拦截",
+      {
+        title: "评论加载被人机验证拦截",
+        actionHtml: `
+          <div style="margin-top: 16px;">
+            <button class="zhihu-load-comments-btn" onclick="loadComments('${answerId}')">重新加载</button>
+          </div>
+        `,
+      }
+    );
+  }
+
+  /**
    * 生成子评论关闭的模态框HTML
    * @param message 自定义消息，如果不提供则使用默认消息
+   * @param options 可选的标题与操作按钮HTML
    * @returns 子评论关闭的模态框HTML字符串
    */
-  private static generateChildCommentClosedModalHtml(message?: string): string {
+  private static generateChildCommentClosedModalHtml(
+    message?: string,
+    options: { title?: string; actionHtml?: string } = {}
+  ): string {
     const defaultMessage = "该评论的子评论功能已被关闭";
     const displayMessage = message || defaultMessage;
+    const title = options.title || "子评论已关闭";
+    const actionHtml = options.actionHtml || "";
 
     return `
       <div class="zhihu-comments-modal">
@@ -1325,8 +1362,9 @@ export class CommentsManager {
                 <path d="M18 6L6 18M6 6l12 12"/>
               </svg>
             </div>
-            <h4>子评论已关闭</h4>
+            <h4>${title}</h4>
             <div class="closed-message">${displayMessage}</div>
+            ${actionHtml}
           </div>
         </div>
       </div>
@@ -1356,6 +1394,83 @@ export class CommentsManager {
         }
       </style>
     `;
+  }
+
+  /**
+   * 生成人机验证拦截的模态框HTML（子评论）
+   * @param commentId 父评论ID，用于重试
+   * @param message 自定义消息
+   */
+  private static generateChildCommentChallengeModalHtml(
+    commentId: string,
+    message?: string
+  ): string {
+    return this.generateChildCommentClosedModalHtml(
+      message || "知乎触发了人机验证（zse-ck），子评论加载被拦截",
+      {
+        title: "子评论加载被人机验证拦截",
+        actionHtml: `
+          <div style="margin-top: 16px; display: flex; justify-content: center; gap: 10px;">
+            <button class="button" onclick="loadAllChildComments('${commentId}')">重试</button>
+            <button class="button" onclick="closeCommentsModal()">关闭</button>
+          </div>
+        `,
+      }
+    );
+  }
+
+  /**
+   * 获取 webview 对应的 Puppeteer 页面
+   * 用于在浏览器页面上下文中发同源请求（自动携带 __zse_ck 等 Cookie）
+   */
+  private static getPageForWebview(
+    webviewId?: string
+  ): Puppeteer.Page | undefined {
+    if (!webviewId) {
+      return undefined;
+    }
+    const page = PuppeteerManager.getPageInstance(webviewId);
+    if (page && !page.isClosed()) {
+      return page;
+    }
+    return undefined;
+  }
+
+  /**
+   * 请求知乎评论接口并解析 JSON
+   *
+   * 优先走扩展宿主 fetch（快路径）；命中 zse-ck 人机验证或风控时，
+   * 自动回退到浏览器页面上下文，复用浏览器已通过的挑战与 Cookie。
+   */
+  private static async requestJson<T>(
+    url: string,
+    page?: Puppeteer.Page
+  ): Promise<T> {
+    console.log("评论获取API链接：", url);
+    const response = await ZhihuRequest.fetch(url, { page });
+    console.log(
+      `评论请求状态: ${response.status}${
+        response.viaPage ? "（浏览器上下文）" : ""
+      }`
+    );
+
+    if (response.isChallenge || response.isRiskControl) {
+      throw new ZhihuChallengeError();
+    }
+
+    if (!response.ok) {
+      const error: any = new Error(`HTTP error! status: ${response.status}`);
+      let data: any = response.text;
+      try {
+        data = JSON.parse(response.text);
+      } catch {
+        // 非 JSON 响应，保留原始文本
+      }
+      error.response = { status: response.status, data };
+      throw error;
+    }
+
+    return JSON.parse(response.text) as T;
   }
 
   /**
@@ -1425,11 +1540,13 @@ export class CommentsManager {
    * @param answerId 回答ID
    * @param offset 起始偏移量
    * @param limit 每页数量限制
+   * @param page 用于浏览器回退的页面实例
    */
   public static async getCommentsFromApi(
     answerId: string,
     offset: number = 0,
-    limit: number = 20
+    limit: number = 20,
+    page?: Puppeteer.Page
   ): Promise<{
     comments: CommentItem[];
     paging: {
@@ -1443,32 +1560,7 @@ export class CommentsManager {
   }> {
     try {
       const url = this.commentRequestURL(answerId, offset, limit);
-      console.log("评论获取API链接：", url);
-      const response = await fetch(url, {
-        headers: {
-          "User-Agent":
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
-          Cookie: CookieManager.getCookie(),
-        },
-      });
-
-      if (!response.ok) {
-        const error: any = new Error(`HTTP error! status: ${response.status}`);
-        try {
-          error.response = {
-            status: response.status,
-            data: await response.json(),
-          };
-        } catch (e) {
-          error.response = {
-            status: response.status,
-            data: await response.text(),
-          };
-        }
-        throw error;
-      }
-
-      const responseData = await response.json();
+      const responseData = await this.requestJson<any>(url, page);
       console.log("评论获取API返回数据：", responseData);
 
       // 简化判断逻辑：当返回的数据长度小于请求的limit，则认为是最后一页
@@ -1572,6 +1664,11 @@ export class CommentsManager {
     } catch (error: any) {
       console.error("获取评论失败:", error);
 
+      // 人机验证/风控错误原样抛出，交给上层展示专门的提示
+      if (error?.isZhihuChallenge) {
+        throw error;
+      }
+
       // 检查是否是评论区关闭的错误
       if (error.response && error.response.status === 403) {
         const errorData = error.response.data;
@@ -1597,11 +1694,13 @@ export class CommentsManager {
    * @param articleId 专栏ID
    * @param offset 起始偏移量
    * @param limit 每页数量限制
+   * @param page 用于浏览器回退的页面实例
    */
   public static async getArticleCommentsFromApi(
     articleId: string,
     offset: number = 0,
-    limit: number = 20
+    limit: number = 20,
+    page?: Puppeteer.Page
   ): Promise<{
     comments: CommentItem[];
     paging: {
@@ -1615,31 +1714,7 @@ export class CommentsManager {
   }> {
     try {
       const url = this.articleCommentRequestURL(articleId, offset, limit);
-      const response = await fetch(url, {
-        headers: {
-          "User-Agent":
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
-          Cookie: CookieManager.getCookie(),
-        },
-      });
-
-      if (!response.ok) {
-        const error: any = new Error(`HTTP error! status: ${response.status}`);
-        try {
-          error.response = {
-            status: response.status,
-            data: await response.json(),
-          };
-        } catch (e) {
-          error.response = {
-            status: response.status,
-            data: await response.text(),
-          };
-        }
-        throw error;
-      }
-
-      const responseData = await response.json();
+      const responseData = await this.requestJson<any>(url, page);
 
       // 判断是否为最后一页：优先使用API返回的paging信息
       const is_end =
@@ -1704,6 +1779,11 @@ export class CommentsManager {
     } catch (error: any) {
       console.error("获取专栏评论失败:", error);
 
+      // 人机验证/风控错误原样抛出，交给上层展示专门的提示
+      if (error?.isZhihuChallenge) {
+        throw error;
+      }
+
       // 检查是否是评论区关闭的错误
       if (error.response && error.response.status === 403) {
         const errorData = error.response.data;
@@ -1730,12 +1810,14 @@ export class CommentsManager {
    * @param offset 起始偏移量
    * @param limit 每页数量限制
    * @param orderBy 排序方式 'score' | 'ts'
+   * @param page 用于浏览器回退的页面实例
    */
   public static async getThoughtCommentsFromApi(
     pinId: string,
     offset: number = 0,
     limit: number = 20,
-    orderBy: "score" | "ts" = "score"
+    orderBy: "score" | "ts" = "score",
+    page?: Puppeteer.Page
   ): Promise<{
     comments: CommentItem[];
     paging: {
@@ -1749,33 +1831,7 @@ export class CommentsManager {
   }> {
     try {
       const url = this.thoughtCommentRequestURL(pinId, offset, limit, orderBy);
-      console.log("想法评论获取API链接：", url);
-
-      const response = await fetch(url, {
-        headers: {
-          "User-Agent":
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
-          Cookie: CookieManager.getCookie(),
-        },
-      });
-
-      if (!response.ok) {
-        const error: any = new Error(`HTTP error! status: ${response.status}`);
-        try {
-          error.response = {
-            status: response.status,
-            data: await response.json(),
-          };
-        } catch (e) {
-          error.response = {
-            status: response.status,
-            data: await response.text(),
-          };
-        }
-        throw error;
-      }
-
-      const responseData = await response.json();
+      const responseData = await this.requestJson<any>(url, page);
       console.log("想法评论获取API返回数据：", responseData);
 
       // 检查是否有数据
@@ -1875,6 +1931,11 @@ export class CommentsManager {
     } catch (error: any) {
       console.error("获取想法评论失败:", error);
 
+      // 人机验证/风控错误原样抛出，交给上层展示专门的提示
+      if (error?.isZhihuChallenge) {
+        throw error;
+      }
+
       // 检查是否是评论区关闭的错误
       if (error.response && error.response.status === 403) {
         const errorData = error.response.data;
@@ -1900,11 +1961,13 @@ export class CommentsManager {
    * @param commentId 评论ID
    * @param offset 起始偏移量，可能是数字或字符串
    * @param limit 每页数量限制
+   * @param page 用于浏览器回退的页面实例
    */
   public static async getChildCommentsFromApi(
     commentId: string,
     offset: number | string = 0,
-    limit: number = 20
+    limit: number = 20,
+    page?: Puppeteer.Page
   ): Promise<{
     comments: CommentItem[];
     paging: {
@@ -1920,32 +1983,7 @@ export class CommentsManager {
   }> {
     try {
       const url = this.childCommentRequestURL(commentId, offset, limit);
-      console.log("子评论获取API链接：", url);
-      const response = await fetch(url, {
-        headers: {
-          "User-Agent":
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
-          Cookie: CookieManager.getCookie(),
-        },
-      });
-
-      if (!response.ok) {
-        const error: any = new Error(`HTTP error! status: ${response.status}`);
-        try {
-          error.response = {
-            status: response.status,
-            data: await response.json(),
-          };
-        } catch (e) {
-          error.response = {
-            status: response.status,
-            data: await response.text(),
-          };
-        }
-        throw error;
-      }
-
-      const responseData = await response.json();
+      const responseData = await this.requestJson<any>(url, page);
       console.log("子评论获取API返回数据：", responseData);
 
       // 从next和previous URL中提取offset参数
@@ -2013,6 +2051,11 @@ export class CommentsManager {
       };
     } catch (error: any) {
       console.error("获取子评论失败:", error);
+
+      // 人机验证/风控错误原样抛出，交给上层展示专门的提示
+      if (error?.isZhihuChallenge) {
+        throw error;
+      }
 
       // 检查是否是评论区关闭的错误
       if (error.response && error.response.status === 403) {
@@ -2130,32 +2173,11 @@ export class CommentsManager {
 
       console.log(`加载专栏评论 URL：${requestUrl}`);
 
-      // 发送请求
-      const response = await fetch(requestUrl, {
-        headers: {
-          "User-Agent":
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
-          Cookie: CookieManager.getCookie(),
-        },
-      });
-
-      if (!response.ok) {
-        const error: any = new Error(`HTTP error! status: ${response.status}`);
-        try {
-          error.response = {
-            status: response.status,
-            data: await response.json(),
-          };
-        } catch (e) {
-          error.response = {
-            status: response.status,
-            data: await response.text(),
-          };
-        }
-        throw error;
-      }
-
-      const responseData = await response.json();
+      // 发送请求（命中人机验证/风控时自动回退到浏览器页面上下文）
+      const responseData = await this.requestJson<any>(
+        requestUrl,
+        this.getPageForWebview(webviewId)
+      );
       console.log("专栏评论获取API返回数据：", responseData);
 
       // 处理响应数据
@@ -2256,6 +2278,12 @@ export class CommentsManager {
         const message =
           error.originalMessage || "该专栏文章的作者已关闭评论功能";
         errorHtml = this.generateCommentClosedHtml(message);
+      } else if (error.isZhihuChallenge) {
+        // 人机验证/风控拦截，给出可重试的提示，而不是误报成评论关闭
+        errorHtml = this.generateCommentChallengeHtml(
+          articleId,
+          error.message
+        );
       } else {
         // 普通错误提示
         errorHtml = `
@@ -2320,8 +2348,14 @@ export class CommentsManager {
 
       console.log(`加载想法评论 - pinId: ${pinId}, offset: ${offset}`);
 
-      // 获取想法评论数据
-      const commentsData = await this.getThoughtCommentsFromApi(pinId, offset, limit);
+      // 获取想法评论数据（带上当前 webview 的页面，命中人机验证时可在浏览器上下文重试）
+      const commentsData = await this.getThoughtCommentsFromApi(
+        pinId,
+        offset,
+        limit,
+        "score",
+        this.getPageForWebview(webviewId)
+      );
       const { comments, paging } = commentsData;
 
       // 直接替换评论列表，不做缓存
@@ -2371,6 +2405,9 @@ export class CommentsManager {
         const message =
           error.originalMessage || "该想法的作者已关闭评论功能";
         errorHtml = this.generateCommentClosedHtml(message);
+      } else if (error.isZhihuChallenge) {
+        // 人机验证/风控拦截，给出可重试的提示
+        errorHtml = this.generateCommentChallengeHtml(pinId, error.message);
       } else if (error.response && error.response.status === 403) {
         // 反爬检测
         errorHtml = this.generateCommentClosedHtml(
@@ -2490,8 +2527,13 @@ export class CommentsManager {
       const limit = 20;
       const offset = (page - 1) * limit;
 
-      // 获取问题评论数据
-      const commentsData = await this.getCommentsFromApi(answerId, offset);
+      // 获取问题评论数据（带上当前 webview 的页面，命中人机验证时可在浏览器上下文重试）
+      const commentsData = await this.getCommentsFromApi(
+        answerId,
+        offset,
+        20,
+        this.getPageForWebview(webviewId)
+      );
 
       const { comments, paging } = commentsData;
 
@@ -2599,6 +2641,9 @@ export class CommentsManager {
       if (error.isCommentClosed) {
         const message = error.originalMessage || "该内容的作者已关闭评论功能";
         errorHtml = this.generateCommentClosedHtml(message);
+      } else if (error.isZhihuChallenge) {
+        // 人机验证/风控拦截，给出可重试的提示，而不是误报成评论关闭
+        errorHtml = this.generateCommentChallengeHtml(answerId, error.message);
       } else {
         // 普通错误提示
         errorHtml = `
@@ -2665,9 +2710,14 @@ export class CommentsManager {
         offset = parentComment.commentPaging.next_offset || 0;
       }
 
-      // 获取子评论数据
+      // 获取子评论数据（带上当前 webview 的页面，命中人机验证时可在浏览器上下文重试）
       const { comments, paging } =
-        await CommentsManager.getChildCommentsFromApi(commentId, offset);
+        await CommentsManager.getChildCommentsFromApi(
+          commentId,
+          offset,
+          20,
+          this.getPageForWebview(webviewId)
+        );
 
       // 判断是否是第一页
       const is_start = page === 1;
@@ -2736,6 +2786,12 @@ export class CommentsManager {
       if (error.isCommentClosed) {
         const message = error.originalMessage || "该评论的子评论功能已被关闭";
         modalHtml = this.generateChildCommentClosedModalHtml(message);
+      } else if (error.isZhihuChallenge) {
+        // 人机验证/风控拦截，给出可重试的提示
+        modalHtml = this.generateChildCommentChallengeModalHtml(
+          commentId,
+          error.message
+        );
       } else {
         // 普通错误提示
         modalHtml = `
