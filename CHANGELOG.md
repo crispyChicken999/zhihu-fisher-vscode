@@ -2,6 +2,18 @@
 
 本文档记录了"知乎摸鱼"(Zhihu Fisher) VS Code 扩展的所有重要更改。
 
+## [0.8.9] - 2026-12-10
+
+### Bug Fixes
+
+- **通过链接打开时标签页标题不更新**：知乎改版了问题页，旧版的 `.QuestionHeader` / `.QuestionHeader-title` 节点已经不存在，标题改为放在问题描述块的 `data-zop-question`（JSON 里的 `title`）和 `.QuestionPage` 的 `meta[itemprop="name"]` 里。之前用「浏览指定链接」打开问题后，标签页会一直停在「知乎问题 xxxx」。
+  - 标题提取改为只适配新版结构，并抽成 `extractQuestionTitle` 统一调用。
+  - 页面加载完成后先取一次标题，标签页不用再等回答解析完才更新。
+- **AI 总结 / 知乎直答超时（看山面板改版）**：看山（Kanshan）面板把 AI 回答正文从 `[data-testid="Block"]` 里挪了出来，旧代码在面板内找不到 `.Render-markdown`，只能空转到 30 秒超时。
+  - 完成信号改用面板内的 `data-phase="End"`（打字机输出结束才会出现），正文取面板内最后一个非空 `.Render-markdown`。
+  - 点赞按钮的 `data-testid` 也从 `Button:ai_assistant_chat_like_button` 变成了 `Button:Upvote:ai_assistant_chat_like_button`，不再依赖它判断回答是否完成。
+  - 顺手删掉旧版直答面板（`.AIPanel` / `thinking_node`）的兼容分支。
+
 ## [0.8.8] - 2026-12-04
 
 ### Bug Fixes

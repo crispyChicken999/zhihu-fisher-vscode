@@ -762,8 +762,23 @@ export class WebviewManager {
       console.log("页面加载完成，开始读取页面...");
       webviewItem.isLoading = false;
 
+      // 先从页面里取一次真实标题，让标签页尽早从「知乎问题 xxxx」变成真实标题，
+      // 不用等到回答解析完才更新
+      if (webviewItem.sourceType === "inner-link") {
+        const realTitle = await this.extractQuestionTitle(page);
+        if (realTitle && realTitle !== webviewItem.article.title) {
+          console.log(
+            `更新页面标题: ${webviewItem.article.title} -> ${realTitle}`,
+          );
+          webviewItem.article.title = realTitle;
+        }
+      }
+
       if (webviewItem.webviewPanel.active && !this.isDisguised(webviewId)) {
-        const appearance = this.computeTabAppearance(webviewId, shortTitle);
+        const appearance = this.computeTabAppearance(
+          webviewId,
+          this.getShortTitle(webviewItem.article.title),
+        );
         webviewItem.webviewPanel.title = appearance.title; // 更新面板标题
       }
 
@@ -2426,6 +2441,51 @@ export class WebviewManager {
     }
   }
 
+  /**
+   * 从问题页面提取问题标题（只适配改版后的新版问题页）
+   *
+   * 知乎在 2025 年底对问题页做了改版，旧版的 `.QuestionHeader` /
+   * `.QuestionHeader-title` 已经不存在，标题改为放在问题描述块的
+   * `data-zop-question`（JSON 里的 title）里，同时保留在
+   * `.QuestionPage` 的第一个 `meta[itemprop="name"]` 中。
+   */
+  private static async extractQuestionTitle(
+    page: Puppeteer.Page,
+  ): Promise<string> {
+    try {
+      return await page.evaluate(() => {
+        const clean = (value: string | null | undefined) =>
+          (value || "").replace(/\s+/g, " ").trim();
+
+        // 新版问题页：问题描述块上带 data-zop-question，JSON 里就有 title
+        const zopQuestion = document.querySelector("[data-zop-question]");
+        if (zopQuestion) {
+          try {
+            const zopData = JSON.parse(
+              zopQuestion.getAttribute("data-zop-question") || "{}",
+            );
+            const title = clean(zopData?.title);
+            if (title) {
+              return title;
+            }
+          } catch {
+            // JSON 解析失败就继续走后面的兜底
+          }
+        }
+
+        // 标题同时保留在 meta[itemprop="name"] 里，问题自身的 meta 是
+        // .QuestionPage 的第一个子元素，回答/作者的 meta 都在它后面
+        const metaTitle = document.querySelector(
+          '.QuestionPage > meta[itemprop="name"]',
+        );
+        return clean(metaTitle?.getAttribute("content"));
+      });
+    } catch (error) {
+      console.error("提取问题标题失败:", error);
+      return "";
+    }
+  }
+
   /** 从页面中解析全部的回答 */
   private static async parseAllAnswers(
     webviewId: string,
@@ -2449,32 +2509,20 @@ export class WebviewManager {
 
       // 对于inner-link类型，首先提取页面真实标题
       if (webviewItem.sourceType === "inner-link") {
-        try {
-          const realTitle = await page.evaluate(() => {
-            const questionTitleElement = document.querySelector(
-              ".QuestionHeader-title",
-            );
-            if (questionTitleElement) {
-              return questionTitleElement.textContent?.trim() || "";
-            }
-            return "";
-          });
+        const realTitle = await this.extractQuestionTitle(page);
 
-          if (realTitle && realTitle !== webviewItem.article.title) {
-            console.log(
-              `更新页面标题: ${webviewItem.article.title} -> ${realTitle}`,
-            );
-            webviewItem.article.title = realTitle;
-            if (!this.isDisguised(webviewId)) {
-              webviewItem.webviewPanel.title = this.computeTabAppearance(
-                webviewId,
-                this.getShortTitle(realTitle),
-              ).title;
-            }
-            this.updateWebview(webviewId); // 更新WebView内容（伪装状态下会自动跳过）
+        if (realTitle && realTitle !== webviewItem.article.title) {
+          console.log(
+            `更新页面标题: ${webviewItem.article.title} -> ${realTitle}`,
+          );
+          webviewItem.article.title = realTitle;
+          if (!this.isDisguised(webviewId)) {
+            webviewItem.webviewPanel.title = this.computeTabAppearance(
+              webviewId,
+              this.getShortTitle(realTitle),
+            ).title;
           }
-        } catch (error) {
-          console.error("提取页面标题失败:", error);
+          this.updateWebview(webviewId); // 更新WebView内容（伪装状态下会自动跳过）
         }
       }
 

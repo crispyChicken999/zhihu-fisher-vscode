@@ -28,24 +28,18 @@ export class ZhidaManager {
   /** 等待内容稳定的最大超时 */
   private static readonly CONTENT_STABLE_MAX_MS = 5000;
 
-  // ---- 面板 CSS 选择器常量（兼容新旧版本）----
-  /** 新版+旧版面板组合选择器，用于 evaluate 回调中限定查询范围 */
-  private static readonly PANEL_SELECTOR_ALL =
-    '.KanshanPanel-enter-done, .AIPanel-enter-done, [data-kanshan-panel="true"], [class*="KanshanPanel"]';
-  /** Puppeteer waitForSelector 用基础选择器 */
-  private static readonly PANEL_SELECTOR_BASE =
-    ".KanshanPanel-enter-done, .AIPanel-enter-done";
-  /** 仅新版看山面板选择器 */
-  private static readonly KANSHAN_SELECTOR =
-    '.KanshanPanel-enter-done, [data-kanshan-panel="true"]';
-  /** 关闭面板时使用的选择器数组 */
+  // ---- 看山（Kanshan）AI 面板选择器 ----
+  /** 面板容器 */
+  private static readonly PANEL_SELECTOR = ".KanshanPanel-enter-done";
+  /** 面板内回答完成标记：打字机输出结束后才会出现 data-phase="End" */
+  private static readonly PANEL_END_SELECTOR = '[data-phase="End"]';
+  /** 面板内 AI 回答正文 */
+  private static readonly ANSWER_SELECTOR = ".Render-markdown";
+  /** 面板关闭按钮 */
   private static readonly PANEL_CLOSE_SELECTORS = [
-    ".KanshanPanel-enter-done",
-    '[data-kanshan-panel="true"]',
-    '[class*="KanshanPanel"]',
-    ".AIPanel-enter-done",
-    '[class*="AIPanel"]',
-    'div[style*="z-index: 202"]',
+    '[aria-label="收起对话"]',
+    '[aria-label="关闭"]',
+    '[data-tooltip="关闭"]',
   ];
 
   /**
@@ -348,53 +342,9 @@ export class ZhidaManager {
       `[ZhidaManager] 思考中状态${loadingAppeared ? "出现" : "未出现（可能已完成）"}`,
     );
 
-    // 阶段3：轮询等待"搜索完成"或"完成回答"
+    // 阶段3：轮询等待回答完成（面板出现 data-phase="End"）
     while (Date.now() - startTime < ZhidaManager.MAX_WAIT_MS) {
-      const result = await page.evaluate(
-        (_kw: string, panelSel: string) => {
-          // ---- 先定位面板容器，所有查询限定在面板内部，防止误提取页面正文内容 ----
-          const panel = document.querySelector(panelSel) || document;
-
-          // ---- 新版（看山 Kanshan）：回答完成 = 点赞按钮出现 ----
-          // 看山面板的打字机效果：searchDoneBtn 出现得早但内容还在输出中，
-          // 只有 like_button 出现才表示回答已完整渲染
-          const likeBtn = panel.querySelector(
-            '[data-testid="Button:ai_assistant_chat_like_button"]',
-          );
-          // data-phase="End" 是更明确的结束标记
-          const endMarker = panel.querySelector('[data-phase="End"]');
-
-          if (likeBtn || endMarker) {
-            // 新版答案在面板内任意 [data-testid="Block"] 中的 .Render-markdown
-            const blocks = panel.querySelectorAll('[data-testid="Block"]');
-            const found = Array.from(blocks).find((block) => {
-              const md = block.querySelector(".Render-markdown");
-              return md && md.innerHTML.trim();
-            });
-            if (found) {
-              return found.querySelector(".Render-markdown")!.innerHTML;
-            }
-          }
-
-          // ---- 旧版（知乎直答 AI）：thinking_node 完成按钮 ----
-          const thinkingBtn = panel.querySelector(
-            '[data-testid="Button:thinking_node"]',
-          );
-          if (thinkingBtn?.textContent?.includes("完成回答")) {
-            const answerBlock = panel.querySelector(
-              '[data-testid="Block:zhida_answer_result_block"]',
-            );
-            const markdownDiv = answerBlock?.querySelector(".Render-markdown");
-            if (markdownDiv && markdownDiv.innerHTML.trim()) {
-              return markdownDiv.innerHTML;
-            }
-          }
-
-          return null;
-        },
-        keyword,
-        ZhidaManager.PANEL_SELECTOR_ALL,
-      );
+      const result = await ZhidaManager.extractAnswerFromPanel(page);
 
       if (result !== null && result.trim()) {
         // 完成信号出现后，轮询等待内容稳定（打字机效果彻底结束）
@@ -410,9 +360,9 @@ export class ZhidaManager {
     }
 
     // 超时：尝试返回已有内容
-    const partial = await ZhidaManager.extractAnswerFromPanel(page).catch(
-      () => null,
-    );
+    const partial = await ZhidaManager.extractAnswerFromPanel(page, {
+      requireEnd: false,
+    }).catch(() => null);
 
     if (partial) {
       return {
@@ -433,32 +383,49 @@ export class ZhidaManager {
   }
 
   /**
-   * 从面板中提取 .Render-markdown 内容（兼容新旧版本）
+   * 从面板中提取 AI 回答正文（.Render-markdown）
+   * @param options.requireEnd 是否要求面板已出现 data-phase="End"（回答完成）
    */
   private static async extractAnswerFromPanel(
     page: Puppeteer.Page,
+    options: { requireEnd?: boolean } = {},
   ): Promise<string | null> {
-    return page.evaluate((panelSel: string) => {
-      const panel = document.querySelector(panelSel) || document;
+    const requireEnd = options.requireEnd !== false;
 
-      // 新版：查找面板内 [data-testid="Block"] 中的 .Render-markdown
-      const blocks = panel.querySelectorAll('[data-testid="Block"]');
-      const found = Array.from(blocks).find((block) => {
-        const md = block.querySelector(".Render-markdown");
-        return md?.innerHTML?.trim();
-      });
-      if (found) {
-        return found.querySelector(".Render-markdown")!.innerHTML;
-      }
-      // 旧版
-      const markdownDiv = panel
-        .querySelector('[data-testid="Block:zhida_answer_result_block"]')
-        ?.querySelector(".Render-markdown");
-      if (markdownDiv?.innerHTML?.trim()) {
-        return markdownDiv.innerHTML;
-      }
-      return null;
-    }, ZhidaManager.PANEL_SELECTOR_ALL);
+    return page.evaluate(
+      ({
+        panelSel,
+        endSel,
+        answerSel,
+        requireEnd,
+      }: {
+        panelSel: string;
+        endSel: string;
+        answerSel: string;
+        requireEnd: boolean;
+      }) => {
+        const panel = document.querySelector(panelSel);
+        if (!panel) {
+          return null;
+        }
+        if (requireEnd && !panel.querySelector(endSel)) {
+          return null;
+        }
+
+        // 面板里可能有多条消息，取最后一个非空的 .Render-markdown
+        const markdowns = Array.from(
+          panel.querySelectorAll<HTMLElement>(answerSel),
+        ).filter((el) => el.innerHTML.trim());
+        const latest = markdowns[markdowns.length - 1];
+        return latest ? latest.innerHTML : null;
+      },
+      {
+        panelSel: ZhidaManager.PANEL_SELECTOR,
+        endSel: ZhidaManager.PANEL_END_SELECTOR,
+        answerSel: ZhidaManager.ANSWER_SELECTOR,
+        requireEnd,
+      },
+    );
   }
 
   /**
@@ -477,7 +444,9 @@ export class ZhidaManager {
     let lastContent = fallback;
 
     while (Date.now() - start < ZhidaManager.CONTENT_STABLE_MAX_MS) {
-      const content = await ZhidaManager.extractAnswerFromPanel(page);
+      const content = await ZhidaManager.extractAnswerFromPanel(page, {
+        requireEnd: false,
+      });
       if (!content) {
         return fallback;
       }
@@ -504,7 +473,7 @@ export class ZhidaManager {
   }
 
   /**
-   * 等待面板出现（支持多种 CSS 类名，适配知乎 DOM 更新）
+   * 等待看山面板出现
    */
   private static async waitForPanel(
     page: Puppeteer.Page,
@@ -514,7 +483,7 @@ export class ZhidaManager {
 
     // 优先使用 Puppeteer 的 waitForSelector（最快）
     try {
-      await page.waitForSelector(ZhidaManager.PANEL_SELECTOR_BASE, {
+      await page.waitForSelector(ZhidaManager.PANEL_SELECTOR, {
         timeout: Math.min(timeoutMs, 3000),
       });
       return true;
@@ -522,26 +491,12 @@ export class ZhidaManager {
       // 继续尝试轮询
     }
 
-    // 轮询检测面板是否出现（适配新旧版本）
+    // 轮询检测面板是否出现
     while (Date.now() - start < timeoutMs) {
-      const hasPanel = await page.evaluate((closeSels: string[]) => {
-        // 面板选择器 + 通用检测标志
-        const selectors = [
-          ...closeSels,
-          '[data-testid="Button:thinking_node"]',
-          '[data-testid="Block:zhida_answer_result_block"]',
-          '[data-testid="Button:ai_assistant_search_complete_button"]',
-          '[data-testid="Button:ai_assistant_chat_copy_button"]',
-          'div[style*="z-index: 202"]',
-          'div[style*="z-index: 202"] [data-testid="Text:ai_assistant_search_complete_button"]',
-        ];
-        for (const sel of selectors) {
-          if (document.querySelector(sel)) {
-            return true;
-          }
-        }
-        return false;
-      }, ZhidaManager.PANEL_CLOSE_SELECTORS);
+      const hasPanel = await page.evaluate(
+        (panelSel: string) => !!document.querySelector(panelSel),
+        ZhidaManager.PANEL_SELECTOR,
+      );
       if (hasPanel) {
         return true;
       }
@@ -552,7 +507,7 @@ export class ZhidaManager {
 
   /**
    * 等待面板进入"思考中"（加载）状态
-   * 兼容新旧两版面板的加载状态检测
+   * 面板已出现但还没打出 data-phase="End"，说明回答仍在生成
    * @param page 页面
    * @param timeoutMs 超时时间
    * @returns 是否出现了 loading 状态
@@ -563,30 +518,19 @@ export class ZhidaManager {
   ): Promise<boolean> {
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
-      const isLoading = await page.evaluate((kanshanSel: string) => {
-        // ---- 新版（看山 Kanshan）----
-        // 面板存在但点赞按钮未出现 = 仍在搜索/打字机输出中
-        const kanshanPanel = document.querySelector(kanshanSel);
-        if (kanshanPanel) {
-          const likeBtn = kanshanPanel.querySelector(
-            '[data-testid="Button:ai_assistant_chat_like_button"]',
-          );
-          // 点赞按钮还没出来 = 仍在加载
-          return !likeBtn;
-        }
-
-        // ---- 旧版（知乎直答 AIPanel）----
-        const aiPanel = document.querySelector(".AIPanel-enter-done");
-        if (aiPanel) {
-          const btn = aiPanel.querySelector(
-            '[data-testid="Button:thinking_node"]',
-          );
-          return btn ? !btn.textContent?.includes("完成回答") : true;
-        }
-
-        // 面板还没出现
-        return false;
-      }, ZhidaManager.KANSHAN_SELECTOR);
+      const isLoading = await page.evaluate(
+        ({ panelSel, endSel }: { panelSel: string; endSel: string }) => {
+          const panel = document.querySelector(panelSel);
+          if (!panel) {
+            return false;
+          }
+          return !panel.querySelector(endSel);
+        },
+        {
+          panelSel: ZhidaManager.PANEL_SELECTOR,
+          endSel: ZhidaManager.PANEL_END_SELECTOR,
+        },
+      );
       if (isLoading) {
         return true;
       }
@@ -600,43 +544,34 @@ export class ZhidaManager {
    */
   private static async closeExistingPanel(page: Puppeteer.Page): Promise<void> {
     try {
-      const existed = await page.evaluate((closeSels: string[]) => {
-        // 尝试多种选择器找到面板（兼容新旧版本）
-        const panelSelectors = closeSels;
-        let panel: Element | null = null;
-        for (const sel of panelSelectors) {
-          panel = document.querySelector(sel);
-          if (panel) {
-            break;
+      const existed = await page.evaluate(
+        ({
+          panelSel,
+          closeSels,
+        }: {
+          panelSel: string;
+          closeSels: string[];
+        }) => {
+          const panel = document.querySelector(panelSel);
+          if (!panel) {
+            return false;
           }
-        }
 
-        if (!panel) {
-          return false;
-        }
-
-        // 查找关闭按钮（兼容新旧版本）
-        // 新版看山面板：aria-label="收起对话"
-        // 旧版直答面板：aria-label="关闭"
-        const closeBtnSelectors = [
-          '[aria-label="收起对话"]',
-          '[aria-label="关闭"]',
-          '[data-tooltip="关闭"]',
-        ];
-        let closeBtn: HTMLElement | null = null;
-        for (const sel of closeBtnSelectors) {
-          closeBtn = panel.querySelector<HTMLElement>(sel);
-          if (closeBtn) {
-            break;
+          // 看山面板的关闭按钮：aria-label="收起对话"
+          const closeBtn = closeSels
+            .map((sel) => panel.querySelector<HTMLElement>(sel))
+            .find(Boolean);
+          if (!closeBtn) {
+            return false;
           }
-        }
-
-        if (closeBtn) {
           closeBtn.click();
           return true;
-        }
-        return false;
-      }, ZhidaManager.PANEL_CLOSE_SELECTORS);
+        },
+        {
+          panelSel: ZhidaManager.PANEL_SELECTOR,
+          closeSels: ZhidaManager.PANEL_CLOSE_SELECTORS,
+        },
+      );
 
       if (!existed) {
         return;
@@ -645,15 +580,10 @@ export class ZhidaManager {
       // 等待面板彻底消失（最多 2 秒）
       const waitStart = Date.now();
       while (Date.now() - waitStart < 2000) {
-        const stillHere = await page.evaluate((closeSels: string[]) => {
-          const selectors = closeSels;
-          for (const sel of selectors) {
-            if (document.querySelector(sel)) {
-              return true;
-            }
-          }
-          return false;
-        }, ZhidaManager.PANEL_CLOSE_SELECTORS);
+        const stillHere = await page.evaluate(
+          (panelSel: string) => !!document.querySelector(panelSel),
+          ZhidaManager.PANEL_SELECTOR,
+        );
         if (!stillHere) {
           break;
         }
