@@ -97,28 +97,29 @@ export class sidebarRecommendListDataProvider
 
   // 加载推荐列表
   private async getSideBarRecommendList(): Promise<void> {
-    // 看看能不能创建浏览器实例，不能则认为加载不出推荐列表
-    this.canCreateBrowser = await PuppeteerManager.canCreateBrowser();
-    if (!this.canCreateBrowser) {
-      console.log("无法创建浏览器实例，推荐加载失败");
-      Store.Zhihu.recommend.isLoading = false; // 重置加载状态
-      Store.Zhihu.recommend.list = []; // 清空推荐列表
-      this.updateTitle(); // 更新标题
-      vscode.window.showErrorMessage(
-        "无法创建浏览器实例，推荐加载失败，请检查浏览器配置情况。"
-      );
-      this._onDidChangeTreeData.fire(); // 触发更新UI，显示加载状态
-      return;
-    }
-
-    // 避免重复加载
+    // 避免重复加载（在异步检测浏览器前先同步占位，防止并发重入）
     if (Store.Zhihu.recommend.isLoading) {
       console.log("正在加载中推荐，请稍候...");
       vscode.window.showInformationMessage("正在加载中推荐，请稍候...");
       return;
     }
 
+    Store.Zhihu.recommend.isLoading = true;
     try {
+      // 看看能不能创建浏览器实例，不能则认为加载不出推荐列表
+      this.canCreateBrowser = await PuppeteerManager.canCreateBrowser();
+      if (!this.canCreateBrowser) {
+        console.log("无法创建浏览器实例，推荐加载失败");
+        Store.Zhihu.recommend.isLoading = false; // 重置加载状态
+        Store.Zhihu.recommend.list = []; // 清空推荐列表
+        this.updateTitle(); // 更新标题
+        vscode.window.showErrorMessage(
+          "无法创建浏览器实例，推荐加载失败，请检查浏览器配置情况。"
+        );
+        this._onDidChangeTreeData.fire(); // 触发更新UI，显示加载状态
+        return;
+      }
+
       this.loadingStatusItem.show();
 
       console.log("开始加载知乎推荐数据");
@@ -158,84 +159,95 @@ export class sidebarRecommendListDataProvider
     Store.Zhihu.recommend.isLoading = true; // 设置加载状态
     this.updateTitle(); // 设置加载状态后更新标题
 
-    const isCookieSet = CookieManager.isCookieSet();
-    if (!isCookieSet) {
-      CookieManager.promptForNewCookie("需要知乎Cookie才能获取推荐，请设置");
-      throw new Error("需要设置知乎Cookie才能访问");
-    }
-
-    // 创建并获取浏览器页面
-    const page = await PuppeteerManager.createPage();
-
-    console.time("loadRecommendListTime");
-    console.log("导航到知乎首页...");
-    await page.goto("https://www.zhihu.com/", {
-      waitUntil: "domcontentloaded",
-      timeout: 30000, // 60秒超时
-    });
-
     try {
-      // 意思是等5s或者是等待网络空闲，知乎估计会发起很多请求，导致可能永远都等待不到网络空闲，那么这里就相当于强制等5s，然后再读取网页内容。
-      console.time("waitForNetworkIdle");
-      await page.waitForNetworkIdle({ timeout: 5000 });
-      console.log("页面网络空闲");
-    } catch (networkIdleError) {
-      // 网络空闲超时不是致命错误，继续处理
-      console.log("等待网络空闲超时，但继续处理页面内容");
-    } finally {
-      console.timeEnd("waitForNetworkIdle");
-    }
+      const isCookieSet = CookieManager.isCookieSet();
+      if (!isCookieSet) {
+        CookieManager.promptForNewCookie("需要知乎Cookie才能获取推荐，请设置");
+        throw new Error("需要设置知乎Cookie才能访问");
+      }
 
-    PuppeteerManager.setPageInstance("recommend", page); // 设置页面实例
+      await PuppeteerManager.runScrapeTask(async () => {
+        let page: Puppeteer.Page | null = null;
+        let timerStarted = false;
 
-    try {
-      console.log("页面加载完成，开始读取页面...");
-      await PuppeteerManager.simulateHumanScroll(page);
-      await PuppeteerManager.delay(500);
+        try {
+          // 创建并获取浏览器页面
+          page = await PuppeteerManager.createPage();
 
-      const isCookieExpired = await CookieManager.checkIfPageHasLoginElement(
-        page
-      );
+          console.time("loadRecommendListTime");
+          timerStarted = true;
+          console.log("导航到知乎首页...");
+          await page.goto("https://www.zhihu.com/", {
+            waitUntil: "domcontentloaded",
+            timeout: 30000, // 60秒超时
+          });
 
-      if (isCookieExpired) {
-        console.log("检测到登录墙或验证码");
-        console.log("Cookie过期，请重新登录！");
-        if (isCookieSet) {
-          // 如果已经有cookie但仍然被拦截，可能是cookie过期
-          console.log("Cookie可能已失效，需要更新");
-          CookieManager.promptForNewCookie("您的知乎Cookie可能已过期，请更新");
-          throw new Error("知乎Cookie已失效，请更新");
-        } else {
-          // 如果没有cookie且被拦截
-          console.log("需要设置Cookie才能访问");
-          CookieManager.promptForNewCookie(
-            "需要知乎Cookie才能获取推荐内容，请设置"
+          try {
+            // 意思是等5s或者是等待网络空闲，知乎估计会发起很多请求，导致可能永远都等待不到网络空闲，那么这里就相当于强制等5s，然后再读取网页内容。
+            console.time("waitForNetworkIdle");
+            await page.waitForNetworkIdle({ timeout: 5000 });
+            console.log("页面网络空闲");
+          } catch (networkIdleError) {
+            // 网络空闲超时不是致命错误，继续处理
+            console.log("等待网络空闲超时，但继续处理页面内容");
+          } finally {
+            console.timeEnd("waitForNetworkIdle");
+          }
+
+          console.log("页面加载完成，开始读取页面...");
+          await PuppeteerManager.simulateHumanScroll(page);
+          await PuppeteerManager.delay(500);
+
+          const isCookieExpired = await CookieManager.checkIfPageHasLoginElement(
+            page
           );
-          throw new Error("需要设置知乎Cookie才能访问");
+
+          if (isCookieExpired) {
+            console.log("检测到登录墙或验证码");
+            console.log("Cookie过期，请重新登录！");
+            if (isCookieSet) {
+              // 如果已经有cookie但仍然被拦截，可能是cookie过期
+              console.log("Cookie可能已失效，需要更新");
+              CookieManager.promptForNewCookie("您的知乎Cookie可能已过期，请更新");
+              throw new Error("知乎Cookie已失效，请更新");
+            } else {
+              // 如果没有cookie且被拦截
+              console.log("需要设置Cookie才能访问");
+              CookieManager.promptForNewCookie(
+                "需要知乎Cookie才能获取推荐内容，请设置"
+              );
+              throw new Error("需要设置知乎Cookie才能访问");
+            }
+          }
+
+          console.log("开始提取推荐内容...");
+
+          // 尝试滚动页面加载更多内容
+          await this.scrollToLoadMore(page);
+
+          const recommendList = await this.parseRecommendList(page);
+          console.log(`成功解析出${recommendList.length}个推荐项目`);
+          console.log("推荐列表解析完成，更新Store...");
+          Store.Zhihu.recommend.list = recommendList; // 更新推荐列表
+        } catch (error) {
+          console.error("获取推荐列表失败:", error);
+          // 处理错误
+          if (error instanceof Puppeteer.TimeoutError) {
+            console.error("页面加载超时，可能是网络问题或知乎反爬虫机制");
+          } else {
+            console.error("发生错误:", (error as Error).message);
+          }
+        } finally {
+          if (timerStarted) {
+            console.timeEnd("loadRecommendListTime");
+          }
+          if (page && !page.isClosed()) {
+            console.log("关闭知乎首页...");
+            await page.close().catch(() => undefined); // 关闭页面
+          }
         }
-      }
-
-      console.log("开始提取推荐内容...");
-
-      // 尝试滚动页面加载更多内容
-      await this.scrollToLoadMore(page);
-
-      const recommendList = await this.parseRecommendList(page);
-      console.log(`成功解析出${recommendList.length}个推荐项目`);
-      console.log("推荐列表解析完成，更新Store...");
-      console.timeEnd("loadRecommendListTime");
-      Store.Zhihu.recommend.list = recommendList; // 更新推荐列表
-    } catch (error) {
-      console.error("获取推荐列表失败:", error);
-      // 处理错误
-      if (error instanceof Puppeteer.TimeoutError) {
-        console.error("页面加载超时，可能是网络问题或知乎反爬虫机制");
-      } else {
-        console.error("发生错误:", (error as Error).message);
-      }
+      });
     } finally {
-      console.log("关闭知乎首页...");
-      await page.close(); // 关闭页面
       // 重置加载状态
       Store.Zhihu.recommend.isLoading = false;
     }

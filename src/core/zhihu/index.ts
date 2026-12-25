@@ -1,6 +1,7 @@
 import { Store } from "../stores";
 import { LinkItem } from "../types";
 import { CookieManager } from "./cookie";
+import { PuppeteerManager } from "./puppeteer";
 import { WebviewManager } from "./webview";
 import { AuthorWebviewManager } from "./author";
 
@@ -50,13 +51,11 @@ export class ZhihuService {
     Store.statusBarMap.clear(); // 清理状态栏映射
     
     try {
-      await Store.browserInstance?.close(); // 关闭浏览器实例
+      await PuppeteerManager.closeBrowserInstance(); // 关闭浏览器实例并重置并发状态
     } catch (error) {
       console.error("关闭浏览器实例时出错:", error);
     }
-    
-    Store.browserInstance = null; // 清空浏览器实例
-    Store.pagesInstance.clear(); // 清理页面实例
+
     Store.context = null; // 清空上下文
   }
 }

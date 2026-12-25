@@ -64,29 +64,29 @@ export class sidebarSearchListDataProvider
 
   // 执行搜索
   async searchContent(query: string): Promise<void> {
-    // 看看能不能创建浏览器实例，不能则认为加载不出搜索结果
-    this.canCreateBrowser = await PuppeteerManager.canCreateBrowser();
-    if (!this.canCreateBrowser) {
-      console.log("无法创建浏览器实例，获取搜索结果失败");
-      Store.Zhihu.search.isLoading = false; // 重置加载状态
-      Store.Zhihu.search.list = []; // 清空搜索结果
-      this.updateTitle(); // 更新标题
-      vscode.window.showErrorMessage(
-        "无法创建浏览器实例，获取搜索结果失败，请检查浏览器配置情况。"
-      );
-      this._onDidChangeTreeData.fire(); // 触发更新UI，显示加载状态
-      return;
-    }
-
-    // 避免重复加载
+    // 避免重复加载（在异步检测浏览器前先同步占位，防止并发重入）
     if (Store.Zhihu.search.isLoading) {
       console.log("正在加载中搜索结果，请稍候...");
       vscode.window.showInformationMessage("正在加载搜索结果中，请稍候...");
       return;
     }
 
+    Store.Zhihu.search.isLoading = true; // 设置加载状态
     try {
-      Store.Zhihu.search.isLoading = true; // 设置加载状态
+      // 看看能不能创建浏览器实例，不能则认为加载不出搜索结果
+      this.canCreateBrowser = await PuppeteerManager.canCreateBrowser();
+      if (!this.canCreateBrowser) {
+        console.log("无法创建浏览器实例，获取搜索结果失败");
+        Store.Zhihu.search.isLoading = false; // 重置加载状态
+        Store.Zhihu.search.list = []; // 清空搜索结果
+        this.updateTitle(); // 更新标题
+        vscode.window.showErrorMessage(
+          "无法创建浏览器实例，获取搜索结果失败，请检查浏览器配置情况。"
+        );
+        this._onDidChangeTreeData.fire(); // 触发更新UI，显示加载状态
+        return;
+      }
+
       this.loadingStatusItem.show();
       this.updateTitle(); // 开始加载时更新标题为加载中
       this._onDidChangeTreeData.fire(); // 触发更新UI，显示加载状态
@@ -143,70 +143,76 @@ export class sidebarSearchListDataProvider
     this.updateTitle(); // 设置加载状态后更新标题
     Store.Zhihu.search.currentQuery = query; // 保存当前搜索词
 
-    // 创建并获取浏览器页面
-    const page = await PuppeteerManager.createPage();
-
-    // 构建搜索URL（搜索所有内容类型）
-    const searchUrl = `https://www.zhihu.com/search?q=${encodeURIComponent(
-      query
-    )}&type=content`;
-
-    console.log(`导航到知乎搜索页面: ${searchUrl}`);
-    await page.goto(searchUrl, {
-      waitUntil: "networkidle0",
-      timeout: 60000, // 60秒超时
-    });
-
-    PuppeteerManager.setPageInstance("search", page); // 设置页面实例
-
     try {
-      console.log("页面加载完成，开始读取页面...");
-      await PuppeteerManager.simulateHumanScroll(page);
-      await PuppeteerManager.delay(500);
+      return await PuppeteerManager.runScrapeTask(async () => {
+        let page: Puppeteer.Page | null = null;
+        try {
+          // 创建并获取浏览器页面
+          page = await PuppeteerManager.createPage();
 
-      const isCookieExpired = await CookieManager.checkIfPageHasLoginElement(
-        page
-      );
-      if (isCookieExpired) {
-        console.log("检测到登录墙或验证码");
-        console.log("Cookie过期，请重新登录！");
-        if (isCookieSet) {
-          // 如果已经有cookie但仍然被拦截，可能是cookie过期
-          console.log("Cookie可能已失效，需要更新");
-          CookieManager.promptForNewCookie("您的知乎Cookie可能已过期，请更新");
-          throw new Error("知乎Cookie已失效，请更新");
-        } else {
-          // 如果没有cookie且被拦截
-          console.log("需要设置Cookie才能访问");
-          CookieManager.promptForNewCookie(
-            "需要知乎Cookie才能获取推荐内容，请设置"
+          // 构建搜索URL（搜索所有内容类型）
+          const searchUrl = `https://www.zhihu.com/search?q=${encodeURIComponent(
+            query
+          )}&type=content`;
+
+          console.log(`导航到知乎搜索页面: ${searchUrl}`);
+          await page.goto(searchUrl, {
+            waitUntil: "networkidle0",
+            timeout: 60000, // 60秒超时
+          });
+
+          console.log("页面加载完成，开始读取页面...");
+          await PuppeteerManager.simulateHumanScroll(page);
+          await PuppeteerManager.delay(500);
+
+          const isCookieExpired = await CookieManager.checkIfPageHasLoginElement(
+            page
           );
-          throw new Error("需要设置知乎Cookie才能访问");
+          if (isCookieExpired) {
+            console.log("检测到登录墙或验证码");
+            console.log("Cookie过期，请重新登录！");
+            if (isCookieSet) {
+              // 如果已经有cookie但仍然被拦截，可能是cookie过期
+              console.log("Cookie可能已失效，需要更新");
+              CookieManager.promptForNewCookie("您的知乎Cookie可能已过期，请更新");
+              throw new Error("知乎Cookie已失效，请更新");
+            } else {
+              // 如果没有cookie且被拦截
+              console.log("需要设置Cookie才能访问");
+              CookieManager.promptForNewCookie(
+                "需要知乎Cookie才能获取推荐内容，请设置"
+              );
+              throw new Error("需要设置知乎Cookie才能访问");
+            }
+          }
+
+          console.log("开始提取搜索结果内容...");
+
+          // 尝试滚动页面加载更多内容
+          await this.scrollToLoadMore(page);
+
+          const searchResults = await this.parseSearchResults(page, query);
+          console.log(`成功解析出${searchResults.length}个搜索结果`);
+          console.log("搜索结果解析完成，更新Store...");
+          Store.Zhihu.search.list = searchResults; // 更新搜索结果列表
+          return searchResults;
+        } catch (error) {
+          console.error("搜索失败:", error);
+          // 处理错误
+          if (error instanceof Puppeteer.TimeoutError) {
+            console.error("页面加载超时，可能是网络问题或知乎反爬虫机制");
+          } else {
+            console.error("发生错误:", (error as Error).message);
+          }
+          throw error;
+        } finally {
+          if (page && !page.isClosed()) {
+            console.log("关闭知乎搜索页面...");
+            await page.close().catch(() => undefined); // 关闭页面
+          }
         }
-      }
-
-      console.log("开始提取搜索结果内容...");
-
-      // 尝试滚动页面加载更多内容
-      await this.scrollToLoadMore(page);
-
-      const searchResults = await this.parseSearchResults(page, query);
-      console.log(`成功解析出${searchResults.length}个搜索结果`);
-      console.log("搜索结果解析完成，更新Store...");
-      Store.Zhihu.search.list = searchResults; // 更新搜索结果列表
-      return searchResults;
-    } catch (error) {
-      console.error("搜索失败:", error);
-      // 处理错误
-      if (error instanceof Puppeteer.TimeoutError) {
-        console.error("页面加载超时，可能是网络问题或知乎反爬虫机制");
-      } else {
-        console.error("发生错误:", (error as Error).message);
-      }
-      throw error;
+      });
     } finally {
-      console.log("关闭知乎搜索页面...");
-      await page.close(); // 关闭页面
       // 重置加载状态
       Store.Zhihu.search.isLoading = false;
     }

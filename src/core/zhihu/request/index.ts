@@ -231,34 +231,36 @@ export class ZhihuRequest {
     url: string,
     options: { readySelector?: string; timeoutMs?: number } = {},
   ): Promise<BrowserPageFetchResult> {
-    const page = await PuppeteerManager.createPage();
-    try {
-      await page.bringToFront().catch(() => undefined);
-      console.log(`[ZhihuRequest] Puppeteer 正在加载页面: ${url}`);
-      await page.goto(url, {
-        waitUntil: "domcontentloaded",
-        timeout: 30000,
-      });
+    return PuppeteerManager.runScrapeTask(async () => {
+      const page = await PuppeteerManager.createPage();
+      try {
+        await page.bringToFront().catch(() => undefined);
+        console.log(`[ZhihuRequest] Puppeteer 正在加载页面: ${url}`);
+        await page.goto(url, {
+          waitUntil: "domcontentloaded",
+          timeout: 30000,
+        });
 
-      const state = await ZhihuRequest.waitForPageReady(
-        page,
-        options.readySelector ?? "",
-        options.timeoutMs ?? 20000,
-      );
+        const state = await ZhihuRequest.waitForPageReady(
+          page,
+          options.readySelector ?? "",
+          options.timeoutMs ?? 20000,
+        );
 
-      if (state !== "ready") {
-        return { html: "", state };
+        if (state !== "ready") {
+          return { html: "", state };
+        }
+
+        // 浏览器已经拿到最新签名，同步回配置，后续 fetch 快路径就能直接通过
+        await CookieManager.syncZseCkFromBrowser();
+
+        return { html: await page.content(), state };
+      } finally {
+        if (!page.isClosed()) {
+          await page.close().catch(() => undefined);
+        }
       }
-
-      // 浏览器已经拿到最新签名，同步回配置，后续 fetch 快路径就能直接通过
-      await CookieManager.syncZseCkFromBrowser();
-
-      return { html: await page.content(), state };
-    } finally {
-      if (!page.isClosed()) {
-        await page.close().catch(() => undefined);
-      }
-    }
+    });
   }
 
   /** 快路径结果是否需要回退到浏览器 */

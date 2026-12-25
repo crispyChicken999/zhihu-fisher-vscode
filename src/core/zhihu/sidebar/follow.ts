@@ -25,6 +25,7 @@ export class sidebarFollowListDataProvider
   private loadingStatusItem: vscode.StatusBarItem;
   private canCreateBrowser: boolean = true; // 是否可以创建浏览器实例
   private treeView?: vscode.TreeView<TreeItem>; // TreeView 引用，用于更新标题
+  private isLoadingMore: boolean = false; // 防止增量加载与刷新重入
 
   constructor() {
     this.loadingStatusItem = vscode.window.createStatusBarItem(
@@ -115,28 +116,29 @@ export class sidebarFollowListDataProvider
 
   // 加载关注列表
   private async getSideBarFollowList(): Promise<void> {
-    // 看看能不能创建浏览器实例，不能则认为加载不出关注列表
-    this.canCreateBrowser = await PuppeteerManager.canCreateBrowser();
-    if (!this.canCreateBrowser) {
-      console.log("无法创建浏览器实例，关注加载失败");
-      Store.Zhihu.follow.isLoading = false; // 重置加载状态
-      Store.Zhihu.follow.list = []; // 清空关注列表
-      this.updateTitle(); // 更新标题
-      vscode.window.showErrorMessage(
-        "无法创建浏览器实例，关注加载失败，请检查浏览器配置情况。"
-      );
-      this._onDidChangeTreeData.fire(); // 触发更新UI，显示加载状态
-      return;
-    }
-
-    // 避免重复加载
-    if (Store.Zhihu.follow.isLoading) {
+    // 避免重复加载或与增量加载并发冲突（在异步检测浏览器前先同步占位）
+    if (Store.Zhihu.follow.isLoading || this.isLoadingMore) {
       console.log("正在加载中关注，请稍候...");
       vscode.window.showInformationMessage("正在加载中关注，请稍候...");
       return;
     }
 
+    Store.Zhihu.follow.isLoading = true;
     try {
+      // 看看能不能创建浏览器实例，不能则认为加载不出关注列表
+      this.canCreateBrowser = await PuppeteerManager.canCreateBrowser();
+      if (!this.canCreateBrowser) {
+        console.log("无法创建浏览器实例，关注加载失败");
+        Store.Zhihu.follow.isLoading = false; // 重置加载状态
+        Store.Zhihu.follow.list = []; // 清空关注列表
+        this.updateTitle(); // 更新标题
+        vscode.window.showErrorMessage(
+          "无法创建浏览器实例，关注加载失败，请检查浏览器配置情况。"
+        );
+        this._onDidChangeTreeData.fire(); // 触发更新UI，显示加载状态
+        return;
+      }
+
       this.loadingStatusItem.show();
 
       console.log("开始加载知乎关注数据");
@@ -174,71 +176,83 @@ export class sidebarFollowListDataProvider
     Store.Zhihu.follow.isLoading = true; // 设置加载状态
     this.updateTitle(); // 设置加载状态后更新标题
 
-    const isCookieSet = CookieManager.isCookieSet();
-    if (!isCookieSet) {
-      CookieManager.promptForNewCookie("需要知乎Cookie才能获取关注，请设置");
-      throw new Error("需要设置知乎Cookie才能访问");
-    }
-
-    // 创建并获取浏览器页面
-    const page = await PuppeteerManager.createPage();
-
-    console.log("导航到知乎关注页面...");
-    await page.goto("https://www.zhihu.com/follow", {
-      waitUntil: "networkidle0",
-      timeout: 60000, // 60秒超时
-    });
-
-    PuppeteerManager.setPageInstance("follow", page); // 设置页面实例
-
     try {
-      console.log("页面加载完成，开始读取页面...");
-      await PuppeteerManager.simulateHumanScroll(page);
-      await PuppeteerManager.delay(500);
+      const isCookieSet = CookieManager.isCookieSet();
+      if (!isCookieSet) {
+        CookieManager.promptForNewCookie("需要知乎Cookie才能获取关注，请设置");
+        throw new Error("需要设置知乎Cookie才能访问");
+      }
 
-      const isCookieExpired = await CookieManager.checkIfPageHasLoginElement(
-        page
-      );
+      // 刷新关注列表前先关闭旧的常驻关注页，避免页面泄漏
+      await PuppeteerManager.closePage("follow").catch(() => undefined);
 
-      if (isCookieExpired) {
-        console.log("检测到登录墙或验证码");
-        console.log("Cookie过期，请重新登录！");
-        if (isCookieSet) {
-          // 如果已经有cookie但仍然被拦截，可能是cookie过期
-          console.log("Cookie可能已失效，需要更新");
-          CookieManager.promptForNewCookie("您的知乎Cookie可能已过期，请更新");
-          throw new Error("知乎Cookie已失效，请更新");
+      let page: Puppeteer.Page | null = null;
+      let keepPage = false;
+
+      try {
+        // 创建并获取浏览器页面
+        page = await PuppeteerManager.createPage();
+
+        console.log("导航到知乎关注页面...");
+        await page.goto("https://www.zhihu.com/follow", {
+          waitUntil: "networkidle0",
+          timeout: 60000, // 60秒超时
+        });
+
+        console.log("页面加载完成，开始读取页面...");
+        await PuppeteerManager.simulateHumanScroll(page);
+        await PuppeteerManager.delay(500);
+
+        const isCookieExpired = await CookieManager.checkIfPageHasLoginElement(
+          page
+        );
+
+        if (isCookieExpired) {
+          console.log("检测到登录墙或验证码");
+          console.log("Cookie过期，请重新登录！");
+          if (isCookieSet) {
+            // 如果已经有cookie但仍然被拦截，可能是cookie过期
+            console.log("Cookie可能已失效，需要更新");
+            CookieManager.promptForNewCookie("您的知乎Cookie可能已过期，请更新");
+            throw new Error("知乎Cookie已失效，请更新");
+          } else {
+            // 如果没有cookie且被拦截
+            console.log("需要设置Cookie才能访问");
+            CookieManager.promptForNewCookie(
+              "需要知乎Cookie才能获取关注内容，请设置"
+            );
+            throw new Error("需要设置知乎Cookie才能访问");
+          }
+        }
+
+        console.log("开始提取关注内容...");
+
+        // 尝试滚动页面加载更多内容
+        await this.scrollToLoadMore(page);
+
+        const followList = await this.parseFollowList(page);
+        const filteredList = this.filterFollowItems(followList);
+        console.log(`成功解析出${followList.length}个关注项目，过滤后${filteredList.length}个`);
+        console.log("关注列表解析完成，更新Store...");
+        Store.Zhihu.follow.list = filteredList; // 更新关注列表
+        await PuppeteerManager.setPageInstance("follow", page);
+        keepPage = true;
+      } catch (error) {
+        console.error("获取关注列表失败:", error);
+        // 处理错误
+        if (error instanceof Puppeteer.TimeoutError) {
+          console.error("页面加载超时，可能是网络问题或知乎反爬虫机制");
         } else {
-          // 如果没有cookie且被拦截
-          console.log("需要设置Cookie才能访问");
-          CookieManager.promptForNewCookie(
-            "需要知乎Cookie才能获取关注内容，请设置"
-          );
-          throw new Error("需要设置知乎Cookie才能访问");
+          console.error("发生错误:", (error as Error).message);
+        }
+      } finally {
+        if (keepPage) {
+          console.log("保持关注页面打开，以便后续加载更多内容");
+        } else if (page && !page.isClosed()) {
+          await page.close().catch(() => undefined);
         }
       }
-
-      console.log("开始提取关注内容...");
-
-      // 尝试滚动页面加载更多内容
-      await this.scrollToLoadMore(page);
-
-      const followList = await this.parseFollowList(page);
-      const filteredList = this.filterFollowItems(followList);
-      console.log(`成功解析出${followList.length}个关注项目，过滤后${filteredList.length}个`);
-      console.log("关注列表解析完成，更新Store...");
-      Store.Zhihu.follow.list = filteredList; // 更新关注列表
-    } catch (error) {
-      console.error("获取关注列表失败:", error);
-      // 处理错误
-      if (error instanceof Puppeteer.TimeoutError) {
-        console.error("页面加载超时，可能是网络问题或知乎反爬虫机制");
-      } else {
-        console.error("发生错误:", (error as Error).message);
-      }
     } finally {
-      console.log("保持关注页面打开，以便后续加载更多内容");
-      // 不关闭页面，以便后续继续加载更多内容
       // 重置加载状态
       Store.Zhihu.follow.isLoading = false;
     }
@@ -1018,18 +1032,27 @@ export class sidebarFollowListDataProvider
 
   // 加载更多关注内容（增量加载）
   async loadMoreFollowContent(): Promise<void> {
-    try {
-      // 检查页面实例是否存在
-      const page = PuppeteerManager.getPageInstance("follow");
-      if (!page) {
-        vscode.window.showErrorMessage("请先加载关注列表");
-        return;
-      }
+    if (Store.Zhihu.follow.isLoading || this.isLoadingMore) {
+      vscode.window.showInformationMessage("正在加载关注内容，请稍候...");
+      return;
+    }
 
+    // 检查页面实例是否存在且未关闭
+    const page = PuppeteerManager.getPageInstance("follow");
+    if (!page || page.isClosed()) {
+      if (page) {
+        await PuppeteerManager.closePage("follow").catch(() => undefined);
+      }
+      vscode.window.showErrorMessage("请先加载关注列表");
+      return;
+    }
+
+    this.isLoadingMore = true;
+    try {
       vscode.window.showInformationMessage("正在加载更多关注内容...");
 
       // 将页面带到前台
-      await page.bringToFront();
+      await page.bringToFront().catch(() => undefined);
 
       // 获取当前已有的项目数量
       const currentIds = Store.Zhihu.follow.list.map((item) => item.id);
@@ -1050,17 +1073,17 @@ export class sidebarFollowListDataProvider
         return new Promise<void>((resolve) => {
           let checkCount = 0;
           const maxChecks = 10; // 最多检查10次
-          
+
           const checkInterval = setInterval(() => {
             checkCount++;
-            
+
             // 检查是否有加载中的spinner或skeleton
             const loadingElements = document.querySelectorAll(
               '.ContentItem-loading, .Skeleton, [class*="loading"], [class*="Loading"]'
             );
-            
+
             console.log(`检查加载状态 #${checkCount}: 找到 ${loadingElements.length} 个加载中元素`);
-            
+
             // 如果没有加载中的元素，或者达到最大检查次数，则认为加载完成
             if (loadingElements.length === 0 || checkCount >= maxChecks) {
               clearInterval(checkInterval);
@@ -1116,6 +1139,8 @@ export class sidebarFollowListDataProvider
           error instanceof Error ? error.message : String(error)
         }`
       );
+    } finally {
+      this.isLoadingMore = false;
     }
   }
 
@@ -1127,11 +1152,9 @@ export class sidebarFollowListDataProvider
     this.updateTitle(); // 清空时更新标题
 
     // 关闭关注页面
-    const page = PuppeteerManager.getPageInstance("follow");
-    if (page) {
-      page.close().catch((err) => console.error("关闭关注页面失败:", err));
-      PuppeteerManager.setPageInstance("follow", null as any);
-    }
+    void PuppeteerManager.closePage("follow").catch((err) =>
+      console.error("关闭关注页面失败:", err)
+    );
   }
 
   // 获取树项

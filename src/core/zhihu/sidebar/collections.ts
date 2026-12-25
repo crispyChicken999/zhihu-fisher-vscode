@@ -659,8 +659,13 @@ export class sidebarCollectionsDataProvider
    * 加载收藏夹数据
    */
   private async loadCollections(): Promise<void> {
+    if (Store.Zhihu.collections.isLoading) {
+      vscode.window.showInformationMessage("正在加载收藏夹，请稍候...");
+      return;
+    }
+
+    Store.Zhihu.collections.isLoading = true;
     try {
-      Store.Zhihu.collections.isLoading = true;
       this.updateTitle();
       this.loadingStatusItem.show();
       this._onDidChangeTreeData.fire();
@@ -704,9 +709,18 @@ export class sidebarCollectionsDataProvider
         isLoading: false,
       };
 
-      // 获取收藏夹列表
-      await this.loadMyCollections(userInfo.url_token);
-      await this.loadFollowingCollections(userInfo.url_token);
+      // 并行获取我创建的与我关注的收藏夹列表，等两者都结束后再退出加载态
+      const results = await Promise.allSettled([
+        this.loadMyCollections(userInfo.url_token),
+        this.loadFollowingCollections(userInfo.url_token),
+      ]);
+      const rejected = results.find(
+        (result): result is PromiseRejectedResult =>
+          result.status === "rejected"
+      );
+      if (rejected) {
+        throw rejected.reason;
+      }
 
       const totalCount =
         Store.Zhihu.collections.myCollections.length +
@@ -1265,14 +1279,22 @@ export class sidebarCollectionsDataProvider
    * 刷新我创建的收藏夹
    */
   async refreshMyCollections(): Promise<void> {
-    try {
-      if (!Store.Zhihu.collections.userInfo) {
-        vscode.window.showWarningMessage("请先加载收藏夹");
-        return;
-      }
+    if (!Store.Zhihu.collections.userInfo) {
+      vscode.window.showWarningMessage("请先加载收藏夹");
+      return;
+    }
 
-      // 设置刷新状态
-      Store.Zhihu.collections.refreshStates.isRefreshingMyCollections = true;
+    if (
+      Store.Zhihu.collections.isLoading ||
+      Store.Zhihu.collections.refreshStates.isRefreshingMyCollections
+    ) {
+      vscode.window.showInformationMessage("正在刷新收藏夹，请稍候...");
+      return;
+    }
+
+    // 在进入 try 前同步占位，防止重复触发时 finally 误清状态
+    Store.Zhihu.collections.refreshStates.isRefreshingMyCollections = true;
+    try {
       this._onDidChangeTreeData.fire(); // 触发视图更新以显示加载图标
 
       const userToken = Store.Zhihu.collections.userInfo.url_token;
@@ -1299,15 +1321,23 @@ export class sidebarCollectionsDataProvider
    * 刷新我关注的收藏夹
    */
   async refreshFollowingCollections(): Promise<void> {
-    try {
-      if (!Store.Zhihu.collections.userInfo) {
-        vscode.window.showWarningMessage("请先加载收藏夹");
-        return;
-      }
+    if (!Store.Zhihu.collections.userInfo) {
+      vscode.window.showWarningMessage("请先加载收藏夹");
+      return;
+    }
 
-      // 设置刷新状态
-      Store.Zhihu.collections.refreshStates.isRefreshingFollowingCollections =
-        true;
+    if (
+      Store.Zhihu.collections.isLoading ||
+      Store.Zhihu.collections.refreshStates.isRefreshingFollowingCollections
+    ) {
+      vscode.window.showInformationMessage("正在刷新收藏夹，请稍候...");
+      return;
+    }
+
+    // 在进入 try 前同步占位，防止重复触发时 finally 误清状态
+    Store.Zhihu.collections.refreshStates.isRefreshingFollowingCollections =
+      true;
+    try {
       this._onDidChangeTreeData.fire(); // 触发视图更新以显示加载图标
 
       const userToken = Store.Zhihu.collections.userInfo.url_token;
@@ -1338,70 +1368,72 @@ export class sidebarCollectionsDataProvider
     userToken: string,
     page: number = 1
   ): Promise<void> {
-    let puppeteerPage;
-    try {
-      console.log(`开始获取我创建的收藏夹 (第${page}页)...`);
-      puppeteerPage = await PuppeteerManager.createPage();
-
-      const url =
-        page === 1
-          ? `https://www.zhihu.com/people/${userToken}/collections`
-          : `https://www.zhihu.com/people/${userToken}/collections?page=${page}`;
-
-      await puppeteerPage.goto(url, {
-        waitUntil: "domcontentloaded",
-        timeout: 60000,
-      });
-
-      // 等待页面稳定
-      await PuppeteerManager.delay(2000);
-
-      // 尝试滚动加载更多内容
+    await PuppeteerManager.runScrapeTask(async () => {
+      let puppeteerPage;
       try {
-        await PuppeteerManager.simulateHumanScroll(puppeteerPage);
-        await PuppeteerManager.delay(1000);
-      } catch (scrollError) {
-        console.log("滚动时出现错误，继续执行:", scrollError);
-      }
+        console.log(`开始获取我创建的收藏夹 (第${page}页)...`);
+        puppeteerPage = await PuppeteerManager.createPage();
 
-      const myCollectionsHtml = await puppeteerPage.content();
-      const newCollections = this.parseMyCollections(myCollectionsHtml);
+        const url =
+          page === 1
+            ? `https://www.zhihu.com/people/${userToken}/collections`
+            : `https://www.zhihu.com/people/${userToken}/collections?page=${page}`;
 
-      if (page === 1) {
-        // 第一页，替换现有数据
-        Store.Zhihu.collections.myCollections = newCollections;
-        Store.Zhihu.collections.myCollectionsPagination.currentPage = 1;
-      } else {
-        // 后续页面，追加数据
-        const existingIds = new Set(
-          Store.Zhihu.collections.myCollections.map((c) => c.id)
-        );
-        const filteredCollections = newCollections.filter(
-          (c) => !existingIds.has(c.id)
-        );
-        Store.Zhihu.collections.myCollections.push(...filteredCollections);
-        Store.Zhihu.collections.myCollectionsPagination.currentPage = page;
-      }
+        await puppeteerPage.goto(url, {
+          waitUntil: "domcontentloaded",
+          timeout: 60000,
+        });
 
-      // 判断是否还有更多页面：如果返回的收藏夹数量少于20，说明没有更多了
-      Store.Zhihu.collections.myCollectionsPagination.hasMore =
-        newCollections.length >= 20;
+        // 等待页面稳定
+        await PuppeteerManager.delay(2000);
 
-      console.log(
-        `成功获取 ${newCollections.length} 个我创建的收藏夹 (第${page}页)`
-      );
-    } catch (error) {
-      console.error("获取我创建的收藏夹失败:", error);
-      throw error;
-    } finally {
-      if (puppeteerPage) {
+        // 尝试滚动加载更多内容
         try {
-          await puppeteerPage.close();
-        } catch (closeError) {
-          console.error("关闭页面时出错:", closeError);
+          await PuppeteerManager.simulateHumanScroll(puppeteerPage);
+          await PuppeteerManager.delay(1000);
+        } catch (scrollError) {
+          console.log("滚动时出现错误，继续执行:", scrollError);
+        }
+
+        const myCollectionsHtml = await puppeteerPage.content();
+        const newCollections = this.parseMyCollections(myCollectionsHtml);
+
+        if (page === 1) {
+          // 第一页，替换现有数据
+          Store.Zhihu.collections.myCollections = newCollections;
+          Store.Zhihu.collections.myCollectionsPagination.currentPage = 1;
+        } else {
+          // 后续页面，追加数据
+          const existingIds = new Set(
+            Store.Zhihu.collections.myCollections.map((c) => c.id)
+          );
+          const filteredCollections = newCollections.filter(
+            (c) => !existingIds.has(c.id)
+          );
+          Store.Zhihu.collections.myCollections.push(...filteredCollections);
+          Store.Zhihu.collections.myCollectionsPagination.currentPage = page;
+        }
+
+        // 判断是否还有更多页面：如果返回的收藏夹数量少于20，说明没有更多了
+        Store.Zhihu.collections.myCollectionsPagination.hasMore =
+          newCollections.length >= 20;
+
+        console.log(
+          `成功获取 ${newCollections.length} 个我创建的收藏夹 (第${page}页)`
+        );
+      } catch (error) {
+        console.error("获取我创建的收藏夹失败:", error);
+        throw error;
+      } finally {
+        if (puppeteerPage && !puppeteerPage.isClosed()) {
+          try {
+            await puppeteerPage.close();
+          } catch (closeError) {
+            console.error("关闭页面时出错:", closeError);
+          }
         }
       }
-    }
+    });
   }
 
   /**
@@ -1411,93 +1443,99 @@ export class sidebarCollectionsDataProvider
     userToken: string,
     page: number = 1
   ): Promise<void> {
-    let puppeteerPage;
-    try {
-      console.log(`开始获取我关注的收藏夹 (第${page}页)...`);
-      puppeteerPage = await PuppeteerManager.createPage();
-
-      const url =
-        page === 1
-          ? `https://www.zhihu.com/people/${userToken}/collections/following`
-          : `https://www.zhihu.com/people/${userToken}/collections/following?page=${page}`;
-
-      await puppeteerPage.goto(url, {
-        waitUntil: "domcontentloaded",
-        timeout: 60000,
-      });
-
-      // 等待页面稳定
-      await PuppeteerManager.delay(2000);
-
-      // 尝试滚动加载更多内容
+    await PuppeteerManager.runScrapeTask(async () => {
+      let puppeteerPage;
       try {
-        await PuppeteerManager.simulateHumanScroll(puppeteerPage);
-        await PuppeteerManager.delay(1000);
-      } catch (scrollError) {
-        console.log("滚动时出现错误，继续执行:", scrollError);
-      }
+        console.log(`开始获取我关注的收藏夹 (第${page}页)...`);
+        puppeteerPage = await PuppeteerManager.createPage();
 
-      const followingCollectionsHtml = await puppeteerPage.content();
-      const newCollections = this.parseFollowingCollections(
-        followingCollectionsHtml
-      );
+        const url =
+          page === 1
+            ? `https://www.zhihu.com/people/${userToken}/collections/following`
+            : `https://www.zhihu.com/people/${userToken}/collections/following?page=${page}`;
 
-      if (page === 1) {
-        // 第一页，替换现有数据
-        Store.Zhihu.collections.followingCollections = newCollections;
-        Store.Zhihu.collections.followingCollectionsPagination.currentPage = 1;
-      } else {
-        // 后续页面，追加数据
-        const existingIds = new Set(
-          Store.Zhihu.collections.followingCollections.map((c) => c.id)
-        );
-        const filteredCollections = newCollections.filter(
-          (c) => !existingIds.has(c.id)
-        );
-        Store.Zhihu.collections.followingCollections.push(
-          ...filteredCollections
-        );
-        Store.Zhihu.collections.followingCollectionsPagination.currentPage =
-          page;
-      }
+        await puppeteerPage.goto(url, {
+          waitUntil: "domcontentloaded",
+          timeout: 60000,
+        });
 
-      // 判断是否还有更多页面：如果返回的收藏夹数量少于20，说明没有更多了
-      Store.Zhihu.collections.followingCollectionsPagination.hasMore =
-        newCollections.length >= 20;
+        // 等待页面稳定
+        await PuppeteerManager.delay(2000);
 
-      console.log(
-        `成功获取 ${newCollections.length} 个我关注的收藏夹 (第${page}页)`
-      );
-    } catch (error) {
-      console.error("获取我关注的收藏夹失败:", error);
-      throw error;
-    } finally {
-      if (puppeteerPage) {
+        // 尝试滚动加载更多内容
         try {
-          await puppeteerPage.close();
-        } catch (closeError) {
-          console.error("关闭页面时出错:", closeError);
+          await PuppeteerManager.simulateHumanScroll(puppeteerPage);
+          await PuppeteerManager.delay(1000);
+        } catch (scrollError) {
+          console.log("滚动时出现错误，继续执行:", scrollError);
+        }
+
+        const followingCollectionsHtml = await puppeteerPage.content();
+        const newCollections = this.parseFollowingCollections(
+          followingCollectionsHtml
+        );
+
+        if (page === 1) {
+          // 第一页，替换现有数据
+          Store.Zhihu.collections.followingCollections = newCollections;
+          Store.Zhihu.collections.followingCollectionsPagination.currentPage = 1;
+        } else {
+          // 后续页面，追加数据
+          const existingIds = new Set(
+            Store.Zhihu.collections.followingCollections.map((c) => c.id)
+          );
+          const filteredCollections = newCollections.filter(
+            (c) => !existingIds.has(c.id)
+          );
+          Store.Zhihu.collections.followingCollections.push(
+            ...filteredCollections
+          );
+          Store.Zhihu.collections.followingCollectionsPagination.currentPage =
+            page;
+        }
+
+        // 判断是否还有更多页面：如果返回的收藏夹数量少于20，说明没有更多了
+        Store.Zhihu.collections.followingCollectionsPagination.hasMore =
+          newCollections.length >= 20;
+
+        console.log(
+          `成功获取 ${newCollections.length} 个我关注的收藏夹 (第${page}页)`
+        );
+      } catch (error) {
+        console.error("获取我关注的收藏夹失败:", error);
+        throw error;
+      } finally {
+        if (puppeteerPage && !puppeteerPage.isClosed()) {
+          try {
+            await puppeteerPage.close();
+          } catch (closeError) {
+            console.error("关闭页面时出错:", closeError);
+          }
         }
       }
-    }
+    });
   }
 
   /**
    * 加载更多我创建的收藏夹
    */
   async loadMoreMyCollections(): Promise<void> {
+    if (!Store.Zhihu.collections.userInfo) {
+      vscode.window.showWarningMessage("请先加载收藏夹");
+      return;
+    }
+
+    const pagination = Store.Zhihu.collections.myCollectionsPagination;
+    if (
+      Store.Zhihu.collections.isLoading ||
+      !pagination.hasMore ||
+      pagination.isLoading
+    ) {
+      return;
+    }
+
+    pagination.isLoading = true;
     try {
-      if (!Store.Zhihu.collections.userInfo) {
-        vscode.window.showWarningMessage("请先加载收藏夹");
-        return;
-      }
-
-      const pagination = Store.Zhihu.collections.myCollectionsPagination;
-      if (!pagination.hasMore || pagination.isLoading) {
-        return;
-      }
-
-      pagination.isLoading = true;
       this._onDidChangeTreeData.fire();
 
       const userToken = Store.Zhihu.collections.userInfo.url_token;
@@ -1537,18 +1575,22 @@ export class sidebarCollectionsDataProvider
    * 加载更多我关注的收藏夹
    */
   async loadMoreFollowingCollections(): Promise<void> {
+    if (!Store.Zhihu.collections.userInfo) {
+      vscode.window.showWarningMessage("请先加载收藏夹");
+      return;
+    }
+
+    const pagination = Store.Zhihu.collections.followingCollectionsPagination;
+    if (
+      Store.Zhihu.collections.isLoading ||
+      !pagination.hasMore ||
+      pagination.isLoading
+    ) {
+      return;
+    }
+
+    pagination.isLoading = true;
     try {
-      if (!Store.Zhihu.collections.userInfo) {
-        vscode.window.showWarningMessage("请先加载收藏夹");
-        return;
-      }
-
-      const pagination = Store.Zhihu.collections.followingCollectionsPagination;
-      if (!pagination.hasMore || pagination.isLoading) {
-        return;
-      }
-
-      pagination.isLoading = true;
       this._onDidChangeTreeData.fire();
 
       const userToken = Store.Zhihu.collections.userInfo.url_token;
@@ -1593,57 +1635,59 @@ export class sidebarCollectionsDataProvider
     userToken: string,
     page: number
   ): Promise<void> {
-    let puppeteerPage;
-    try {
-      console.log(`开始获取我创建的收藏夹第 ${page} 页...`);
-      puppeteerPage = await PuppeteerManager.createPage();
-
-      await puppeteerPage.goto(
-        `https://www.zhihu.com/people/${userToken}/collections?page=${page}`,
-        {
-          waitUntil: "domcontentloaded",
-          timeout: 60000,
-        }
-      );
-
-      // 等待页面稳定
-      await PuppeteerManager.delay(2000);
-
-      // 尝试滚动加载更多内容
+    await PuppeteerManager.runScrapeTask(async () => {
+      let puppeteerPage;
       try {
-        await PuppeteerManager.simulateHumanScroll(puppeteerPage);
-        await PuppeteerManager.delay(1000);
-      } catch (scrollError) {
-        console.log("滚动时出现错误，继续执行:", scrollError);
-      }
+        console.log(`开始获取我创建的收藏夹第 ${page} 页...`);
+        puppeteerPage = await PuppeteerManager.createPage();
 
-      const myCollectionsHtml = await puppeteerPage.content();
-      const newCollections = this.parseMyCollections(myCollectionsHtml);
+        await puppeteerPage.goto(
+          `https://www.zhihu.com/people/${userToken}/collections?page=${page}`,
+          {
+            waitUntil: "domcontentloaded",
+            timeout: 60000,
+          }
+        );
 
-      // 去重并添加新收藏夹
-      const existingIds = new Set(
-        Store.Zhihu.collections.myCollections.map((c) => c.id)
-      );
-      const uniqueNewCollections = newCollections.filter(
-        (c) => !existingIds.has(c.id)
-      );
+        // 等待页面稳定
+        await PuppeteerManager.delay(2000);
 
-      Store.Zhihu.collections.myCollections.push(...uniqueNewCollections);
-      console.log(
-        `成功获取 ${uniqueNewCollections.length} 个新的我创建的收藏夹`
-      );
-    } catch (error) {
-      console.error("获取我创建的收藏夹页面失败:", error);
-      throw error;
-    } finally {
-      if (puppeteerPage) {
+        // 尝试滚动加载更多内容
         try {
-          await puppeteerPage.close();
-        } catch (closeError) {
-          console.error("关闭页面时出错:", closeError);
+          await PuppeteerManager.simulateHumanScroll(puppeteerPage);
+          await PuppeteerManager.delay(1000);
+        } catch (scrollError) {
+          console.log("滚动时出现错误，继续执行:", scrollError);
+        }
+
+        const myCollectionsHtml = await puppeteerPage.content();
+        const newCollections = this.parseMyCollections(myCollectionsHtml);
+
+        // 去重并添加新收藏夹
+        const existingIds = new Set(
+          Store.Zhihu.collections.myCollections.map((c) => c.id)
+        );
+        const uniqueNewCollections = newCollections.filter(
+          (c) => !existingIds.has(c.id)
+        );
+
+        Store.Zhihu.collections.myCollections.push(...uniqueNewCollections);
+        console.log(
+          `成功获取 ${uniqueNewCollections.length} 个新的我创建的收藏夹`
+        );
+      } catch (error) {
+        console.error("获取我创建的收藏夹页面失败:", error);
+        throw error;
+      } finally {
+        if (puppeteerPage && !puppeteerPage.isClosed()) {
+          try {
+            await puppeteerPage.close();
+          } catch (closeError) {
+            console.error("关闭页面时出错:", closeError);
+          }
         }
       }
-    }
+    });
   }
 
   /**
@@ -1653,60 +1697,62 @@ export class sidebarCollectionsDataProvider
     userToken: string,
     page: number
   ): Promise<void> {
-    let puppeteerPage;
-    try {
-      console.log(`开始获取我关注的收藏夹第 ${page} 页...`);
-      puppeteerPage = await PuppeteerManager.createPage();
-
-      await puppeteerPage.goto(
-        `https://www.zhihu.com/people/${userToken}/collections/following?page=${page}`,
-        {
-          waitUntil: "domcontentloaded",
-          timeout: 60000,
-        }
-      );
-
-      // 等待页面稳定
-      await PuppeteerManager.delay(2000);
-
-      // 尝试滚动加载更多内容
+    await PuppeteerManager.runScrapeTask(async () => {
+      let puppeteerPage;
       try {
-        await PuppeteerManager.simulateHumanScroll(puppeteerPage);
-        await PuppeteerManager.delay(1000);
-      } catch (scrollError) {
-        console.log("滚动时出现错误，继续执行:", scrollError);
-      }
+        console.log(`开始获取我关注的收藏夹第 ${page} 页...`);
+        puppeteerPage = await PuppeteerManager.createPage();
 
-      const followingCollectionsHtml = await puppeteerPage.content();
-      const newCollections = this.parseFollowingCollections(
-        followingCollectionsHtml
-      );
+        await puppeteerPage.goto(
+          `https://www.zhihu.com/people/${userToken}/collections/following?page=${page}`,
+          {
+            waitUntil: "domcontentloaded",
+            timeout: 60000,
+          }
+        );
 
-      // 去重并添加新收藏夹
-      const existingIds = new Set(
-        Store.Zhihu.collections.followingCollections.map((c) => c.id)
-      );
-      const uniqueNewCollections = newCollections.filter(
-        (c) => !existingIds.has(c.id)
-      );
+        // 等待页面稳定
+        await PuppeteerManager.delay(2000);
 
-      Store.Zhihu.collections.followingCollections.push(
-        ...uniqueNewCollections
-      );
-      console.log(
-        `成功获取 ${uniqueNewCollections.length} 个新的我关注的收藏夹`
-      );
-    } catch (error) {
-      console.error("获取我关注的收藏夹页面失败:", error);
-      throw error;
-    } finally {
-      if (puppeteerPage) {
+        // 尝试滚动加载更多内容
         try {
-          await puppeteerPage.close();
-        } catch (closeError) {
-          console.error("关闭页面时出错:", closeError);
+          await PuppeteerManager.simulateHumanScroll(puppeteerPage);
+          await PuppeteerManager.delay(1000);
+        } catch (scrollError) {
+          console.log("滚动时出现错误，继续执行:", scrollError);
+        }
+
+        const followingCollectionsHtml = await puppeteerPage.content();
+        const newCollections = this.parseFollowingCollections(
+          followingCollectionsHtml
+        );
+
+        // 去重并添加新收藏夹
+        const existingIds = new Set(
+          Store.Zhihu.collections.followingCollections.map((c) => c.id)
+        );
+        const uniqueNewCollections = newCollections.filter(
+          (c) => !existingIds.has(c.id)
+        );
+
+        Store.Zhihu.collections.followingCollections.push(
+          ...uniqueNewCollections
+        );
+        console.log(
+          `成功获取 ${uniqueNewCollections.length} 个新的我关注的收藏夹`
+        );
+      } catch (error) {
+        console.error("获取我关注的收藏夹页面失败:", error);
+        throw error;
+      } finally {
+        if (puppeteerPage && !puppeteerPage.isClosed()) {
+          try {
+            await puppeteerPage.close();
+          } catch (closeError) {
+            console.error("关闭页面时出错:", closeError);
+          }
         }
       }
-    }
+    });
   }
 }

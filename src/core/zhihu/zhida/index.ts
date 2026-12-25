@@ -291,27 +291,29 @@ export class ZhidaManager {
     sourceUrl: string,
     action: (page: Puppeteer.Page) => Promise<T>,
   ): Promise<T> {
-    const page = await PuppeteerManager.createPage();
-    try {
-      await page.goto(sourceUrl, {
-        waitUntil: "domcontentloaded",
-        timeout: 30000,
-      });
-
+    return PuppeteerManager.runScrapeTask(async () => {
+      const page = await PuppeteerManager.createPage();
       try {
-        await page.waitForNetworkIdle({ timeout: 5000 });
-      } catch (_) {
-        // 知乎页面经常长连接不断，DOM 已加载即可继续尝试点击 AI 入口。
-      }
+        await page.goto(sourceUrl, {
+          waitUntil: "domcontentloaded",
+          timeout: 30000,
+        });
 
-      return await action(page);
-    } finally {
-      try {
-        if (!page.isClosed()) {
-          await page.close();
+        try {
+          await page.waitForNetworkIdle({ timeout: 5000 });
+        } catch (_) {
+          // 知乎页面经常长连接不断，DOM 已加载即可继续尝试点击 AI 入口。
         }
-      } catch (_) {}
-    }
+
+        return await action(page);
+      } finally {
+        try {
+          if (!page.isClosed()) {
+            await page.close();
+          }
+        } catch (_) {}
+      }
+    });
   }
 
   /**

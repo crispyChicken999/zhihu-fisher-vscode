@@ -80,32 +80,34 @@ export class sidebarHotListDataProvider
 
   // 加载热榜内容
   private async getSideBarHotList(): Promise<void> {
-    /**
-     * 虽然热榜是用 fetch + cheerio 来加载列表的，但最好还是等待 puppeteer 能正常启动再去加载。
-     * 不然就容易出现困惑，明明热榜加载出来了，但是点不开文章啥的。
-     * 因为加载文章也需要 puppeteer，只加载了热榜列表却点不开，加载列表就没意义了。
-     * 那么这里也做一下判断。
-     */
-    this.canCreateBrowser = await PuppeteerManager.canCreateBrowser();
-    if (!this.canCreateBrowser) {
-      console.log("无法创建浏览器实例，热榜加载失败");
-      Store.Zhihu.hot.isLoading = false; // 重置加载状态
-      Store.Zhihu.hot.list = []; // 清空热榜列表
-      this.updateTitle(); // 更新标题
-      vscode.window.showErrorMessage(
-        "无法创建浏览器实例，热榜加载失败，请检查浏览器配置情况。"
-      );
-      this._onDidChangeTreeData.fire(); // 触发更新UI，显示加载状态
-      return;
-    }
-
-    // 避免重复加载
+    // 避免重复加载（在异步检测浏览器前先同步占位，防止并发重入）
     if (Store.Zhihu.hot.isLoading) {
       console.log("正在加载中热榜，请稍候...");
       vscode.window.showInformationMessage("正在加载知乎热榜，请稍候...");
       return;
     }
+
+    Store.Zhihu.hot.isLoading = true;
     try {
+      /**
+       * 虽然热榜是用 fetch + cheerio 来加载列表的，但最好还是等待 puppeteer 能正常启动再去加载。
+       * 不然就容易出现困惑，明明热榜加载出来了，但是点不开文章啥的。
+       * 因为加载文章也需要 puppeteer，只加载了热榜列表却点不开，加载列表就没意义了。
+       * 那么这里也做一下判断。
+       */
+      this.canCreateBrowser = await PuppeteerManager.canCreateBrowser();
+      if (!this.canCreateBrowser) {
+        console.log("无法创建浏览器实例，热榜加载失败");
+        Store.Zhihu.hot.isLoading = false; // 重置加载状态
+        Store.Zhihu.hot.list = []; // 清空热榜列表
+        this.updateTitle(); // 更新标题
+        vscode.window.showErrorMessage(
+          "无法创建浏览器实例，热榜加载失败，请检查浏览器配置情况。"
+        );
+        this._onDidChangeTreeData.fire(); // 触发更新UI，显示加载状态
+        return;
+      }
+
       console.log("开始加载知乎热榜数据");
       this.loadingStatusItem.show();
       this.updateTitle(); // 开始加载时更新标题为加载中
@@ -147,25 +149,25 @@ export class sidebarHotListDataProvider
     Store.Zhihu.hot.isLoading = true;
     this.updateTitle(); // 设置加载状态后更新标题
 
-    const cookie = Store.Zhihu.cookie;
-    if (!cookie) {
-      CookieManager.promptForNewCookie("需要知乎Cookie才能获取热榜，请设置");
-      throw new Error("需要设置知乎Cookie才能访问");
-    }
-
-    // 过滤掉第三方cookie（百度统计等），避免发送到知乎导致403
-    const cleanCookie = CookieManager.filterZhihuOnlyCookies(
-      CookieManager.removeBECFromCookie(cookie)
-    );
-
-    // 如果过滤后cookie有变化，自动更新存储的cookie
-    if (cleanCookie !== cookie) {
-      console.log("检测到cookie中含有第三方cookie，自动清洗并更新");
-      Store.Zhihu.cookie = cleanCookie;
-      await CookieManager.saveCookie();
-    }
-
     try {
+      const cookie = Store.Zhihu.cookie;
+      if (!cookie) {
+        CookieManager.promptForNewCookie("需要知乎Cookie才能获取热榜，请设置");
+        throw new Error("需要设置知乎Cookie才能访问");
+      }
+
+      // 过滤掉第三方cookie（百度统计等），避免发送到知乎导致403
+      const cleanCookie = CookieManager.filterZhihuOnlyCookies(
+        CookieManager.removeBECFromCookie(cookie)
+      );
+
+      // 如果过滤后cookie有变化，自动更新存储的cookie
+      if (cleanCookie !== cookie) {
+        console.log("检测到cookie中含有第三方cookie，自动清洗并更新");
+        Store.Zhihu.cookie = cleanCookie;
+        await CookieManager.saveCookie();
+      }
+
       console.log("通过 fetch 请求加载热榜页面...");
       const response = await ZhihuRequest.fetch("https://www.zhihu.com/hot", {
         method: "GET",
