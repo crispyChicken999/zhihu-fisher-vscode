@@ -5,6 +5,17 @@ import * as Puppeteer from "puppeteer";
 export class CookieManager {
   static isAlerting: boolean = false; // 是否正在提醒更新cookie
   private static isSyncingZseCk: boolean = false; // 是否正在从浏览器同步签名cookie
+  // 显式变更版本号：仅在初始化加载、手动设置、扫码登录或清空 Cookie 时递增，
+  // 浏览器回写 __zse_ck 时不递增，避免触发并发页面的重复注入覆盖浏览器新鲜签名。
+  private static cookieVersion: number = 0;
+
+  static getCookieVersion(): number {
+    return CookieManager.cookieVersion;
+  }
+
+  private static bumpCookieVersion(): void {
+    CookieManager.cookieVersion += 1;
+  }
 
   // 加载已保存的cookie
   static loadCookie(): void {
@@ -67,6 +78,7 @@ export class CookieManager {
     } else {
       Store.Zhihu.cookie = "";
     }
+    CookieManager.bumpCookieVersion();
   }
 
   // 保存cookie到配置
@@ -90,6 +102,7 @@ export class CookieManager {
     if (result) {
       // 过滤掉第三方cookie（百度统计等），确保干净存储
       Store.Zhihu.cookie = CookieManager.filterZhihuOnlyCookies(result);
+      CookieManager.bumpCookieVersion();
       await CookieManager.saveCookie();
       vscode.window.showInformationMessage("知乎Cookie设置成功");
       return true;
@@ -100,6 +113,7 @@ export class CookieManager {
   // 清除cookie
   static clearCookie(): void {
     Store.Zhihu.cookie = "";
+    CookieManager.bumpCookieVersion();
     const config = vscode.workspace.getConfiguration("zhihu-fisher");
     config.update("cookie", "", vscode.ConfigurationTarget.Global);
     vscode.window.showInformationMessage("知乎Cookie已清除");
@@ -124,6 +138,7 @@ export class CookieManager {
     // 过滤掉第三方cookie（百度统计等，BEC等），只保留知乎域名相关cookie
     const cleanedCookie = CookieManager.filterZhihuOnlyCookies(cookieString);
     Store.Zhihu.cookie = cleanedCookie;
+    CookieManager.bumpCookieVersion();
     await CookieManager.saveCookie();
     console.log("Cookie已通过扫码登录自动保存");
     vscode.window.showInformationMessage("知乎Cookie已通过扫码登录自动设置成功");

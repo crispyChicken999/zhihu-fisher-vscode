@@ -1,5 +1,4 @@
 import * as vscode from "vscode";
-import { Store } from "../stores";
 import { WebviewManager } from "../zhihu/webview";
 import { AuthorWebviewManager } from "../zhihu/author";
 import { extractAuthorToken } from "../zhihu/author/api";
@@ -89,11 +88,6 @@ export function registerWebviewNavigationCommands(): vscode.Disposable[] {
 
       if (choice.action === "author") {
         await promptAndOpenAuthorPage();
-        return;
-      }
-
-      if (Store.Zhihu.recommend.isLoading) {
-        vscode.window.showInformationMessage("当前正在加载推荐内容，请稍后再试...");
         return;
       }
 

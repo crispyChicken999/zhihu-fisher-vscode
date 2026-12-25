@@ -400,7 +400,21 @@ export class WebviewManager {
       // 关键步骤！
       // 创建 Puppeteer 页面（特定回答模式下，复用同一页面提取回答 + 加载全部回答）
       const page = await PuppeteerManager.createPage();
-      PuppeteerManager.setPageInstance(webviewId, page); // 设置页面实例
+      if (!Store.webviewMap.has(webviewId)) {
+        if (!page.isClosed()) {
+          await page.close().catch(() => undefined);
+        }
+        webviewItem.isLoading = false;
+        this.hideStatusBarItem(webviewId);
+        return;
+      }
+      await PuppeteerManager.setPageInstance(webviewId, page); // 设置页面实例
+      if (!Store.webviewMap.has(webviewId)) {
+        await PuppeteerManager.closePage(webviewId).catch(() => undefined);
+        webviewItem.isLoading = false;
+        this.hideStatusBarItem(webviewId);
+        return;
+      }
 
       // 前往页面 - 添加更好的错误处理和超时管理
       console.log(`正在导航到页面: ${webviewItem.url}`);
@@ -1024,7 +1038,21 @@ export class WebviewManager {
 
       // 使用 Puppeteer 来获取文章内容
       const page = await PuppeteerManager.createPage();
-      PuppeteerManager.setPageInstance(webviewId, page);
+      if (!Store.webviewMap.has(webviewId)) {
+        if (!page.isClosed()) {
+          await page.close().catch(() => undefined);
+        }
+        webviewItem.isLoading = false;
+        this.hideStatusBarItem(webviewId);
+        return;
+      }
+      await PuppeteerManager.setPageInstance(webviewId, page);
+      if (!Store.webviewMap.has(webviewId)) {
+        await PuppeteerManager.closePage(webviewId).catch(() => undefined);
+        webviewItem.isLoading = false;
+        this.hideStatusBarItem(webviewId);
+        return;
+      }
 
       // 前往文章页面
       await page.goto(webviewItem.url, {
@@ -1424,7 +1452,21 @@ export class WebviewManager {
 
       // 使用 Puppeteer 来获取想法内容
       const page = await PuppeteerManager.createPage();
-      PuppeteerManager.setPageInstance(webviewId, page);
+      if (!Store.webviewMap.has(webviewId)) {
+        if (!page.isClosed()) {
+          await page.close().catch(() => undefined);
+        }
+        webviewItem.isLoading = false;
+        this.hideStatusBarItem(webviewId);
+        return;
+      }
+      await PuppeteerManager.setPageInstance(webviewId, page);
+      if (!Store.webviewMap.has(webviewId)) {
+        await PuppeteerManager.closePage(webviewId).catch(() => undefined);
+        webviewItem.isLoading = false;
+        this.hideStatusBarItem(webviewId);
+        return;
+      }
 
       // 前往想法页面
       await page.goto(webviewItem.url, {

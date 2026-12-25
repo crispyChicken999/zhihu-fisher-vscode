@@ -21,42 +21,10 @@ export function registerSearchCommands(sidebarSearch: sidebarSearchListDataProvi
   const searchContentCommand = vscode.commands.registerCommand(
     "zhihu-fisher.searchContent",
     async () => {
-      // 检查热榜列表是否正在加载中
-      if (Store.Zhihu.hot.isLoading) {
-        vscode.window.showInformationMessage(
-          "热榜列表正在加载中，请稍候再试..."
-        );
-        return;
-      }
-
-      // 检查推荐列表是否正在加载中
-      if (Store.Zhihu.recommend.isLoading) {
-        vscode.window.showInformationMessage(
-          "推荐列表正在加载中，请稍候再试..."
-        );
-        return;
-      }
-
       // 检查搜索列表是否正在加载中
       if (Store.Zhihu.search.isLoading) {
         vscode.window.showInformationMessage(
           "搜索结果正在加载中，请稍候再试..."
-        );
-        return;
-      }
-
-      // 检查收藏列表是否正在加载中
-      if (Store.Zhihu.collections.isLoading) {
-        vscode.window.showInformationMessage(
-          "收藏列表正在加载中，请稍候再试..."
-        );
-        return;
-      }
-
-      // 检查关注列表是否正在加载中
-      if (Store.Zhihu.follow.isLoading) {
-        vscode.window.showInformationMessage(
-          "关注列表正在加载中，请稍候再试..."
         );
         return;
       }
