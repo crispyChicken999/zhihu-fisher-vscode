@@ -1,7 +1,119 @@
 import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
-import { PuppeteerManager } from "../zhihu/puppeteer";
+import { PuppeteerManager, type ExpectedBrowserInfo } from "../zhihu/puppeteer";
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return "0 B";
+  }
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes;
+  let unitIndex = 0;
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024;
+    unitIndex++;
+  }
+  return `${value.toFixed(unitIndex === 0 ? 0 : 1)} ${units[unitIndex]}`;
+}
+
+/**
+ * 下载并安装与当前插件内置 Puppeteer 版本匹配的 Chrome for Testing。
+ */
+async function installDefaultBrowser(): Promise<void> {
+  let info: ExpectedBrowserInfo;
+  try {
+    info = await PuppeteerManager.getExpectedBrowserInfo();
+  } catch (error) {
+    console.error("获取 Puppeteer 期望的浏览器版本失败:", error);
+    vscode.window.showErrorMessage(
+      `无法确定当前插件要求的浏览器版本：${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+    return;
+  }
+
+  try {
+    const alreadyInstalled = fs.existsSync(info.executablePath);
+    if (!alreadyInstalled) {
+      await vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: `正在安装 Chrome for Testing ${info.buildId}`,
+          cancellable: false,
+        },
+        async (progress) => {
+          progress.report({ message: "准备下载..." });
+          let lastPercent = -1;
+          await PuppeteerManager.installDefaultBrowser((downloaded, total) => {
+            if (total > 0) {
+              const percent = Math.min(
+                100,
+                Math.floor((downloaded / total) * 100),
+              );
+              if (percent === lastPercent) {
+                return;
+              }
+              lastPercent = percent;
+              progress.report({
+                message: `${percent}% (${formatBytes(downloaded)} / ${formatBytes(total)})`,
+              });
+            } else {
+              progress.report({
+                message: `已下载 ${formatBytes(downloaded)}`,
+              });
+            }
+          });
+        },
+      );
+    }
+
+    // 安装完成后再次校验，确保插件能够识别到该浏览器
+    if (!fs.existsSync(info.executablePath)) {
+      throw new Error(`未找到浏览器可执行文件：${info.executablePath}`);
+    }
+
+    // 清除自定义路径，确保插件使用刚刚安装的默认浏览器
+    if (PuppeteerManager.isUserSetCustomPath()) {
+      await PuppeteerManager.setUserChromePath("");
+    }
+    try {
+      await PuppeteerManager.closeBrowserInstance();
+    } catch (error) {
+      console.warn("关闭旧浏览器实例失败:", error);
+    }
+
+    const canUseBrowser = await PuppeteerManager.canCreateBrowser();
+    if (!canUseBrowser) {
+      throw new Error(
+        `浏览器已安装，但插件未能识别，请检查路径：${info.executablePath}`,
+      );
+    }
+
+    const restartAction = "重启VSCode";
+    const selection = await vscode.window.showInformationMessage(
+      alreadyInstalled
+        ? `已检测到 Chrome for Testing ${info.buildId}，无需重复安装。请重启 VSCode 后使用。`
+        : `Chrome for Testing ${info.buildId} 安装成功！请重启 VSCode 后使用。`,
+      restartAction,
+    );
+    if (selection === restartAction) {
+      await vscode.commands.executeCommand("workbench.action.reloadWindow");
+    }
+  } catch (error) {
+    console.error("安装默认浏览器失败:", error);
+    const detail = error instanceof Error ? error.message : String(error);
+    const retryAction = "重试";
+    const selection = await vscode.window.showErrorMessage(
+      `安装默认浏览器失败：${detail}\n期望版本：${info.buildId}\n期望路径：${info.executablePath}`,
+      retryAction,
+    );
+    if (selection === retryAction) {
+      await installDefaultBrowser();
+    }
+  }
+}
 
 /**
  * 注册浏览器配置相关命令
@@ -14,8 +126,23 @@ export function registerBrowserCommands(): vscode.Disposable[] {
     "zhihu-fisher.configureBrowser",
     async () => {
       const title = "设置 Puppeteer 使用的浏览器";
-      const currentSystem = PuppeteerManager.getOSType();
       const examplePath = PuppeteerManager.getChromeExamplePath();
+
+      // 获取当前插件内置 Puppeteer 要求的浏览器版本和路径（未安装时也可计算）
+      let expectedBrowser: ExpectedBrowserInfo | undefined;
+      try {
+        expectedBrowser = await PuppeteerManager.getExpectedBrowserInfo();
+      } catch (error) {
+        console.error("获取 Puppeteer 期望的浏览器版本失败:", error);
+      }
+      const expectedVersion = expectedBrowser?.buildId ?? "未知";
+      const defaultInstallPath =
+        expectedBrowser?.executablePath ?? examplePath.default;
+      const manualInstallText = expectedBrowser
+        ? "  2. 或者在终端中手动运行：\n" +
+          `     npx puppeteer browsers install chrome@${expectedBrowser.buildId}\n`
+        : "  2. 自动安装失败时，请检查网络连接后重试\n";
+
       const message =
         "插件支持两种浏览器配置方式：\n" +
         "\n" +
@@ -25,21 +152,20 @@ export function registerBrowserCommands(): vscode.Disposable[] {
         `Puppeteer 自带一个「Chrome for Testing」浏览器，` +
         `版本与当前插件严格匹配，保证 100% 兼容。` +
         "\n" +
+        `📌 当前插件要求的版本：${expectedVersion}\n` +
+        `📌 安装位置：${defaultInstallPath}\n` +
         "📌 优势：版本配套、自动管理、无需手动更新\n" +
         "📌 适合：绝大多数用户\n" +
         "\n" +
         "安装方式：\n" +
-        "  1. 点击下方【安装浏览器】按钮自动安装\n" +
-        "  2. 或者在终端中手动运行：\n" +
-        "     npx puppeteer browsers install chrome\n" +
-        "\n" +
-        "【安装目录】" +
-        `${currentSystem}：${examplePath.default}\n` +
+        "  1. 点击下方【安装默认浏览器】按钮自动安装（推荐）\n" +
+        manualInstallText +
         "\n" +
         "【可能遇到的问题】(っ °Д °;)っ\n" +
-        "1. 如果提示 npx 指令运行失败：请检查是否安装了 Node.js（v22及以上）\n" +
+        "1. 自动安装失败时，请检查网络连接后重试\n" +
+        "2. 如果手动运行 npx 命令失败：请检查是否安装了 Node.js（v22及以上）\n" +
         "   如果没有安装，请点击【安装Node.js】按钮\n" +
-        "2. Node.js 已安装但仍提示 npx 失败：可尝试 npm install -g npx\n" +
+        "3. Node.js 已安装但仍提示 npx 失败：可尝试 npm install -g npx\n" +
         "   点击【安装NPX】自动安装\n" +
         "\n" +
         "===================================\n" +
@@ -82,26 +208,7 @@ export function registerBrowserCommands(): vscode.Disposable[] {
       );
 
       if (selection === installBrowserAction) {
-        // 打开终端并运行命令 npx puppeteer browsers install chrome@135.0.7049.84
-        const terminal = vscode.window.createTerminal("Puppeteer");
-        terminal.show();
-        terminal.sendText(
-          "npx puppeteer browsers install chrome"
-        );
-
-        setTimeout(() => {
-          // 安装完成后请重启VSCode
-          vscode.window
-            .showInformationMessage(
-              "安装完成后请重启 VSCode，以启用爬虫浏览器",
-              "点我重启"
-            )
-            .then((selection) => {
-              if (selection === "点我重启") {
-                vscode.commands.executeCommand("workbench.action.reloadWindow");
-              }
-            });
-        }, 6666); // 等待6秒后提示重启VSCode
+        await installDefaultBrowser();
       } else if (selection === setCustomChromePathAction) {
         // 用户选择设置自定义Chrome路径
         vscode.commands.executeCommand("zhihu-fisher.setCustomChromePath");

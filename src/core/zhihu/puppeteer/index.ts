@@ -4,6 +4,13 @@ import * as path from "path";
 import * as vscode from "vscode";
 import { Store } from "../../stores";
 import * as Puppeteer from "puppeteer";
+import puppeteer from "puppeteer";
+import {
+  Browser,
+  Cache,
+  detectBrowserPlatform,
+  install,
+} from "@puppeteer/browsers";
 import { CookieManager } from "../cookie";
 
 interface ChromePathExample {
@@ -11,6 +18,31 @@ interface ChromePathExample {
   default: string;
   /** 用户自定义的Chrome路径 */
   custom: string;
+}
+
+export interface ExpectedBrowserInfo {
+  /** 当前插件内置 Puppeteer 要求的 Chrome for Testing 版本号 */
+  buildId: string;
+  /** 该版本浏览器在当前机器上的可执行文件路径 */
+  executablePath: string;
+  /** Puppeteer 使用的浏览器缓存目录 */
+  cacheDir: string;
+  /** 自定义下载源（如果配置了的话） */
+  downloadBaseUrl?: string;
+}
+
+/**
+ * 从 Puppeteer 计算出的浏览器可执行文件路径中解析 Chrome 版本号。
+ * 路径形如：
+ * - Windows: .../chrome/win64-150.0.7871.24/chrome-win64/chrome.exe
+ * - macOS: .../chrome/mac_arm-150.0.7871.24/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing
+ * - Linux: .../chrome/linux-150.0.7871.24/chrome-linux64/chrome
+ */
+function parseBuildIdFromExecutablePath(
+  executablePath: string,
+): string | undefined {
+  const match = executablePath.match(/[\\/]chrome[\\/][^\\/]+-(\d+(?:\.\d+)+)[\\/]/);
+  return match?.[1];
 }
 
 export class PuppeteerManager {
@@ -50,16 +82,25 @@ export class PuppeteerManager {
           custom: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
         };
       case "MacOS":
+        // Puppeteer 在 macOS 上统一使用 ~/.cache/puppeteer，Apple Silicon 与 Intel 的目录名不同
+        if (process.arch === "arm64") {
+          return {
+            default:
+              "/Users/[用户名]/.cache/puppeteer/chrome/mac_arm-[版本号]/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+            custom:
+              "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+          };
+        }
         return {
           default:
-            "/Users/[用户名]/Library/Caches/puppeteer/chrome/mac-x64-[版本号]/chrome-mac-x64/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Users/[用户名]/.cache/puppeteer/chrome/mac-x64-[版本号]/chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
           custom:
             "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
         };
       case "Linux":
         return {
           default:
-            "/home/[用户名]/.cache/puppeteer/chrome/linux-[版本号]/chrome-linux64/chrome【我猜的，我也不知道是不是这个路径，有问题请反馈😂】",
+            "/home/[用户名]/.cache/puppeteer/chrome/linux-[版本号]/chrome-linux64/chrome",
           custom: "/usr/bin/google-chrome",
         };
       default:
@@ -67,6 +108,140 @@ export class PuppeteerManager {
           default: "unsupported",
           custom: "unsupported",
         };
+    }
+  }
+
+  /**
+   * 获取当前插件内置 Puppeteer 所要求的 Chrome for Testing 版本及路径。
+   * 即使浏览器尚未下载，也可以根据 Puppeteer 的版本清单计算出期望的版本和路径。
+   */
+  static async getExpectedBrowserInfo(): Promise<ExpectedBrowserInfo> {
+    const config = await puppeteer.configuration();
+    const cacheDir =
+      config.cacheDirectory ?? path.join(os.homedir(), ".cache", "puppeteer");
+
+    let executablePath = await Puppeteer.executablePath({ browser: "chrome" });
+    let buildId = parseBuildIdFromExecutablePath(executablePath);
+
+    if (!buildId) {
+      // 用户可能通过 PUPPETEER_EXECUTABLE_PATH 指定了其他浏览器，
+      // 此时路径中不含版本号，回退到 Puppeteer 内置的版本清单。
+      const defaultBrowser = await puppeteer.defaultBrowser();
+      const browserVersion = (
+        puppeteer as unknown as { browserVersion?: () => Promise<string> }
+      ).browserVersion;
+      if (defaultBrowser === "chrome" && typeof browserVersion === "function") {
+        buildId = await browserVersion.call(puppeteer);
+      }
+      if (buildId) {
+        const platform = detectBrowserPlatform();
+        if (platform) {
+          executablePath = new Cache(cacheDir).computeExecutablePath({
+            browser: Browser.CHROME,
+            buildId,
+            platform,
+          });
+        }
+      }
+    }
+
+    if (!buildId) {
+      throw new Error(
+        `无法确定 Puppeteer 要求的 Chrome 版本（浏览器路径：${executablePath}）`,
+      );
+    }
+
+    return {
+      buildId,
+      executablePath,
+      cacheDir,
+      downloadBaseUrl: config.chrome?.downloadBaseUrl,
+    };
+  }
+
+  /**
+   * 安装与当前插件内置 Puppeteer 版本严格匹配的 Chrome for Testing。
+   * 直接调用 @puppeteer/browsers 的安装 API，避免 npx 拉取到不匹配的 Puppeteer 版本。
+   * @param onProgress 下载进度回调（已下载字节数、总字节数）
+   */
+  static async installDefaultBrowser(
+    onProgress?: (downloadedBytes: number, totalBytes: number) => void,
+  ): Promise<ExpectedBrowserInfo> {
+    const info = await PuppeteerManager.getExpectedBrowserInfo();
+
+    // 已经安装且可执行文件存在，直接复用
+    if (fs.existsSync(info.executablePath)) {
+      return info;
+    }
+
+    const platform = detectBrowserPlatform();
+    if (!platform) {
+      throw new Error(
+        `当前平台暂不支持自动安装浏览器：${os.platform()} (${os.arch()})`,
+      );
+    }
+
+    const cache = new Cache(info.cacheDir);
+    const installDir = cache.installationDir(
+      Browser.CHROME,
+      platform,
+      info.buildId,
+    );
+    let backupDir: string | undefined;
+    if (fs.existsSync(installDir)) {
+      // 版本目录存在但可执行文件缺失 → 上次下载/解压不完整。
+      // 不要同步递归删除：Chrome 目录文件很多，在 Windows 上会长时间阻塞扩展宿主。
+      // 先异步重命名到同目录下的备份路径，让 install 能创建全新的安装目录。
+      backupDir = `${installDir}.incomplete-${Date.now()}`;
+      console.warn(
+        `检测到不完整的浏览器安装目录，正在移动到备份目录: ${installDir} -> ${backupDir}`,
+      );
+      try {
+        await fs.promises.rename(installDir, backupDir);
+      } catch (error) {
+        throw new Error(
+          `无法清理不完整的浏览器目录：${installDir}\n` +
+            `该目录可能正被其他进程占用（例如正在运行的 Chrome for Testing）。请关闭相关进程后重试，或手动删除该目录。\n` +
+            `原始错误：${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+
+    try {
+      await install({
+        browser: Browser.CHROME,
+        buildId: info.buildId,
+        cacheDir: info.cacheDir,
+        platform,
+        baseUrl: info.downloadBaseUrl,
+        downloadProgressCallback: onProgress,
+      });
+
+      // 安装完成后再次校验，确认插件真正需要的可执行文件存在
+      if (!fs.existsSync(info.executablePath)) {
+        throw new Error(
+          `浏览器安装完成，但未找到可执行文件：${info.executablePath}`,
+        );
+      }
+
+      return info;
+    } finally {
+      if (backupDir) {
+        // 后台清理备份目录，不阻塞安装流程和扩展宿主事件循环
+        void fs.promises
+          .rm(backupDir, {
+            recursive: true,
+            force: true,
+            maxRetries: 3,
+            retryDelay: 200,
+          })
+          .catch((error) => {
+            console.warn(
+              `清理备份浏览器目录失败，可手动删除: ${backupDir}`,
+              error,
+            );
+          });
+      }
     }
   }
 
@@ -138,7 +313,8 @@ export class PuppeteerManager {
       let executablePath = userChromePath;
 
       if (!executablePath) {
-        executablePath = await Puppeteer.executablePath();
+        const expectedBrowser = await PuppeteerManager.getExpectedBrowserInfo();
+        executablePath = expectedBrowser.executablePath;
         // 如果 chrome.exe 不存在，判断是未下载还是下载未完全
         if (
           os.platform() === "win32" &&
@@ -153,7 +329,7 @@ export class PuppeteerManager {
             const openFolder = "打开文件夹删除";
             const reinstall = "重新安装";
             const selection = await vscode.window.showErrorMessage(
-              `Puppeteer 自带的Bundled 浏览器下载不完整；\n缺少必需的浏览器可执行文件。\n请删除以下目录后重新安装：\n${versionDir}`,
+              `Puppeteer 自带的Bundled 浏览器下载不完整；\n缺少必需的浏览器可执行文件。\n期望版本：${expectedBrowser.buildId}\n请删除以下目录后重新安装：\n${versionDir}`,
               { modal: false },
               openFolder,
               reinstall,
@@ -168,14 +344,16 @@ export class PuppeteerManager {
             // 版本目录不存在 → 未下载
             const installAction = "配置浏览器";
             const selection = await vscode.window.showErrorMessage(
-              "浏览器尚未下载，请先安装浏览器，或指定自定义浏览器路径后重试。",
+              `浏览器尚未下载，请先安装浏览器，或指定自定义浏览器路径后重试。\n期望版本：${expectedBrowser.buildId}\n查找路径：${executablePath}`,
               { modal: false },
               installAction,
             );
             if (selection === installAction) {
               vscode.commands.executeCommand("zhihu-fisher.configureBrowser");
             }
-            throw new Error("浏览器尚未下载，请先安装浏览器，或指定自定义浏览器路径后重试。");
+            throw new Error(
+              `浏览器尚未下载，请先安装浏览器，或指定自定义浏览器路径后重试。期望版本：${expectedBrowser.buildId}，查找路径：${executablePath}`,
+            );
           }
         }
       }
@@ -288,8 +466,16 @@ export class PuppeteerManager {
             vscode.commands.executeCommand("zhihu-fisher.setCustomChromePath");
           }
         } else {
-          const message =
-            "无法创建爬虫浏览器，浏览器文件可能尚未下载或下载不完整。请尝试重装默认浏览器。";
+          let expectedBrowser: ExpectedBrowserInfo | undefined;
+          try {
+            expectedBrowser = await PuppeteerManager.getExpectedBrowserInfo();
+          } catch {
+            // 获取诊断信息失败时忽略
+          }
+          const diagnostic = expectedBrowser
+            ? `\n期望版本：${expectedBrowser.buildId}\n查找路径：${expectedBrowser.executablePath}`
+            : "";
+          const message = `无法创建爬虫浏览器，浏览器文件可能尚未下载或下载不完整。请尝试重装默认浏览器。${diagnostic}`;
           const installAction = "安装默认浏览器";
           const useCustomAction = "自定义浏览器路径";
 
@@ -338,7 +524,8 @@ export class PuppeteerManager {
 
     // 如果没有自定义路径，检查Puppeteer默认路径
     try {
-      const executablePath = await Puppeteer.executablePath();
+      const expectedBrowser = await PuppeteerManager.getExpectedBrowserInfo();
+      const executablePath = expectedBrowser.executablePath;
 
       // 如果 chrome.exe 不存在，判断是未下载还是下载未完全
       if (
@@ -358,7 +545,7 @@ export class PuppeteerManager {
           const openFolder = "打开文件夹删除";
           const reinstall = "重新安装";
           const selection = await vscode.window.showErrorMessage(
-            `Puppeteer 自带的Bundled 浏览器下载不完整；\n缺少必需的浏览器可执行文件。\n请删除以下目录后重新安装：\n${versionDir}`,
+            `Puppeteer 自带的Bundled 浏览器下载不完整；\n缺少必需的浏览器可执行文件。\n期望版本：${expectedBrowser.buildId}\n请删除以下目录后重新安装：\n${versionDir}`,
             { modal: false },
             openFolder,
             reinstall,
@@ -371,10 +558,12 @@ export class PuppeteerManager {
           }
         } else {
           // 版本目录不存在 → 未下载
-          console.error("浏览器尚未下载，请先安装浏览器，或指定自定义浏览器路径后重试。");
+          console.error(
+            `浏览器尚未下载，请先安装浏览器，或指定自定义浏览器路径后重试。期望版本：${expectedBrowser.buildId}，查找路径：${executablePath}`,
+          );
           const installAction = "配置浏览器";
           const selection = await vscode.window.showErrorMessage(
-            "浏览器尚未下载，请先安装浏览器，或指定自定义浏览器路径后重试。",
+            `浏览器尚未下载，请先安装浏览器，或指定自定义浏览器路径后重试。\n期望版本：${expectedBrowser.buildId}\n查找路径：${executablePath}`,
             { modal: false },
             installAction,
           );
@@ -386,7 +575,9 @@ export class PuppeteerManager {
       }
 
       if (!fs.existsSync(executablePath)) {
-        console.error("浏览器尚未下载，请先安装浏览器，或指定自定义浏览器路径后重试。");
+        console.error(
+          `浏览器尚未下载，请先安装浏览器，或指定自定义浏览器路径后重试。期望版本：${expectedBrowser.buildId}，查找路径：${executablePath}`,
+        );
         return false;
       }
 

@@ -2,6 +2,20 @@
 
 本文档记录了"知乎摸鱼"(Zhihu Fisher) VS Code 扩展的所有重要更改。
 
+## [0.9.0] - 2026-12-31
+
+### Bug Fixes
+
+- **安装默认浏览器后仍提示未配置（Issue [#86](https://github.com/crispyChicken999/zhihu-fisher-vscode/issues/86)）**：修复了「安装默认浏览器」通过 `npx puppeteer browsers install chrome` 拉到最新版 Puppeteer，下载的 Chrome for Testing 版本与插件内置 Puppeteer 要求不一致，导致安装成功后仍被判定为未安装的问题。
+  - 新增 `PuppeteerManager.getExpectedBrowserInfo()`，直接从插件内置 Puppeteer 计算期望的 Chrome for Testing 版本、可执行文件路径和缓存目录。
+  - 「安装默认浏览器」改为在扩展内直接调用 `@puppeteer/browsers` 的 `install` API，按精确 `buildId` 下载到 Puppeteer 实际使用的缓存目录，并显示下载进度；安装完成后校验可执行文件存在，再重新执行浏览器检测。
+  - 清理不完整安装目录时改用异步重命名 + 后台异步删除，避免在 Windows 上同步递归删除大目录阻塞扩展宿主；目录被占用时给出明确提示。
+  - 错误提示中补充期望版本与查找路径；同步更新 macOS Apple Silicon / Intel 的默认浏览器路径示例。
+- **热榜一直显示加载中**：修复热榜的 `fetch` 快路径没有超时，请求挂起后 `isLoading` 一直为 `true` 的问题。
+  - `ZhihuRequest` 的扩展宿主 `fetch` 增加超时（默认 20 秒，支持 `timeoutMs`），使用 `AbortController` + `Promise.race` 双重保护，超时抛出 `ZhihuRequestTimeoutError`。
+  - 热榜 `fetch` 设置 15 秒超时，超时后自动回退到 Puppeteer 打开热榜页完成 `zse-ck` 挑战并解析。
+  - 评论等请求在扩展宿主 `fetch` 失败或超时且允许回退时，也会自动切换到浏览器上下文重试。
+
 ## [0.8.9] - 2026-12-10
 
 ### Bug Fixes

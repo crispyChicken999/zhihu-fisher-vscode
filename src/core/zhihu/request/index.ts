@@ -22,6 +22,8 @@ export interface ZhihuRequestOptions {
   useExtensionFetch?: boolean;
   /** 快路径被拦截时是否自动回退到浏览器上下文，默认 true */
   allowBrowserFallback?: boolean;
+  /** 扩展宿主 fetch 超时时间（毫秒），默认 20000 */
+  timeoutMs?: number;
 }
 
 export interface ZhihuResponse {
@@ -52,6 +54,19 @@ export class ZhihuChallengeError extends Error {
   constructor(message = "知乎触发了人机验证（zse-ck），浏览器未能自动通过") {
     super(message);
     this.name = "ZhihuChallengeError";
+  }
+}
+
+/**
+ * 扩展宿主 fetch 超时错误
+ */
+export class ZhihuRequestTimeoutError extends Error {
+  readonly timeoutMs: number;
+
+  constructor(timeoutMs: number) {
+    super(`请求超时（${timeoutMs}ms）`);
+    this.name = "ZhihuRequestTimeoutError";
+    this.timeoutMs = timeoutMs;
   }
 }
 
@@ -96,14 +111,52 @@ export class ZhihuRequest {
       headers["User-Agent"] = DEFAULT_USER_AGENT;
     }
 
-    const response = await fetch(url, {
-      method: options.method ?? "GET",
-      headers,
-      body: options.body,
+    const timeoutMs = options.timeoutMs ?? 20000;
+    const controller = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        console.warn(
+          `[ZhihuRequest] 扩展宿主 fetch 超时（${timeoutMs}ms），中止请求: ${url}`,
+        );
+        controller.abort();
+        reject(new ZhihuRequestTimeoutError(timeoutMs));
+      }, timeoutMs);
     });
-    const text = await response.text();
+    try {
+      const response = await Promise.race([
+        fetch(url, {
+          method: options.method ?? "GET",
+          headers,
+          body: options.body,
+          signal: controller.signal,
+        }).then(async (res) => ({
+          status: res.status,
+          ok: res.ok,
+          text: await res.text(),
+        })),
+        timeoutPromise,
+      ]);
 
-    return ZhihuRequest.buildResponse(response.status, response.ok, text, false);
+      return ZhihuRequest.buildResponse(
+        response.status,
+        response.ok,
+        response.text,
+        false,
+      );
+    } catch (error) {
+      if (error instanceof ZhihuRequestTimeoutError) {
+        throw error;
+      }
+      if (controller.signal.aborted) {
+        throw new ZhihuRequestTimeoutError(timeoutMs);
+      }
+      throw error;
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+      }
+    }
   }
 
   /** 在浏览器页面上下文中发起同源请求 */
@@ -158,19 +211,32 @@ export class ZhihuRequest {
     let direct: ZhihuResponse | undefined;
 
     if (options.useExtensionFetch !== false) {
-      direct = await ZhihuRequest.fetchFromExtension(url, options);
-      if (direct.ok && !direct.isChallenge) {
-        return direct;
+      try {
+        direct = await ZhihuRequest.fetchFromExtension(url, options);
+      } catch (error) {
+        if (options.allowBrowserFallback === false) {
+          throw error;
+        }
+        console.warn(
+          "[ZhihuRequest] 扩展宿主请求失败，回退到浏览器上下文重试...",
+          error,
+        );
       }
-      if (
-        options.allowBrowserFallback === false ||
-        !ZhihuRequest.shouldRetryInBrowser(direct)
-      ) {
-        return direct;
+
+      if (direct) {
+        if (direct.ok && !direct.isChallenge) {
+          return direct;
+        }
+        if (
+          options.allowBrowserFallback === false ||
+          !ZhihuRequest.shouldRetryInBrowser(direct)
+        ) {
+          return direct;
+        }
+        console.log(
+          `[ZhihuRequest] 扩展宿主请求被知乎拦截（status=${direct.status}, challenge=${direct.isChallenge}, riskControl=${direct.isRiskControl}），回退到浏览器上下文重试...`,
+        );
       }
-      console.log(
-        `[ZhihuRequest] 扩展宿主请求被知乎拦截（status=${direct.status}, challenge=${direct.isChallenge}, riskControl=${direct.isRiskControl}），回退到浏览器上下文重试...`,
-      );
     }
 
     const providedPage = options.page;

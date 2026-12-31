@@ -35,7 +35,8 @@ async function main() {
 		sourcesContent: false,
 		platform: 'node',
 		outfile: 'dist/extension.js',
-		external: ['vscode'],
+		// proxy-agent / yauzl 是 @puppeteer/browsers 的可选依赖，未安装时其内部会捕获动态导入失败并降级处理
+		external: ['vscode', 'proxy-agent', 'yauzl'],
 		logLevel: 'silent',
 		plugins: [
 			/* add to the end of plugins array */

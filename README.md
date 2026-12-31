@@ -8,7 +8,7 @@
 
 ![License](https://badgen.net/badge/License/MIT/red)
 ![VSCode](https://badgen.net/badge/VSCode/1.82.0+/blue?icon=visualstudio)
-![Version](https://badgen.net/badge/Version/0.8.9/orange?icon=git)
+![Version](https://badgen.net/badge/Version/0.9.0/orange?icon=git)
 ![Platform](https://badgen.net/badge/Platform/Windows|MacOS|Linux/purple?icon=windows)
 
 ![Downloads](https://badgen.net/vs-marketplace/d/CrispyChicken.zhihu-fisher?label=Downloads&color=blue)
@@ -195,13 +195,14 @@ _主要功能展示_
 <details>
 <summary>安装浏览器</summary>
 
-选择自动安装后，Chromium 浏览器将被下载并安装到以下位置：
+选择自动安装后，插件会自动下载与内置 Puppeteer 版本匹配的 Chrome for Testing 浏览器，安装位置如下：
 
 📦 Puppeteer 安装的浏览器路径
 
-- **Windows 用户**：`C:\Users\[用户名]\.cache\puppeteer\chrome\win64-135.0.7049.84\chrome-win64\chrome.exe`
-- **Mac 用户**：`/Users/[用户名]/Library/Caches/puppeteer/chrome/mac-x64-135.0.7049.84/chrome-mac-x64/Google Chrome.app/Contents/MacOS/Google Chrome`
-- **Linux 用户**：`/home/[用户名]/.cache/puppeteer/chrome/linux-x64-135.0.7049.84/chrome-linux-x64/chrome`
+- **Windows 用户**：`C:\Users\[用户名]\.cache\puppeteer\chrome\win64-[版本号]\chrome-win64\chrome.exe`
+- **Mac 用户（Apple Silicon）**：`/Users/[用户名]/.cache/puppeteer/chrome/mac_arm-[版本号]/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing`
+- **Mac 用户（Intel）**：`/Users/[用户名]/.cache/puppeteer/chrome/mac-x64-[版本号]/chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing`
+- **Linux 用户**：`/home/[用户名]/.cache/puppeteer/chrome/linux-[版本号]/chrome-linux64/chrome`
 
 </details>
 

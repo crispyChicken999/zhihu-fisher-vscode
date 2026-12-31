@@ -3,7 +3,11 @@ import * as cheerio from "cheerio";
 import { Store } from "../../stores";
 import { CookieManager } from "../cookie";
 import { PuppeteerManager } from "../puppeteer";
-import { ZhihuChallengeError, ZhihuRequest } from "../request";
+import {
+  ZhihuChallengeError,
+  ZhihuRequest,
+  ZhihuRequestTimeoutError,
+} from "../request";
 import { StatusTreeItem, TreeItem, LinkItem } from "../../types";
 import { TooltipContents } from "../../utils/tooltip-contents";
 
@@ -166,48 +170,61 @@ export class sidebarHotListDataProvider
     }
 
     try {
-      console.log("通过 fetch 请求加载热榜页面...");
-      const response = await ZhihuRequest.fetch("https://www.zhihu.com/hot", {
-        method: "GET",
-        headers: {
-          Accept:
-            "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
-          "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-          "Cache-Control": "no-cache",
-          Cookie: cleanCookie,
-          DNT: "1",
-          Pragma: "no-cache",
-          Referer: "https://www.zhihu.com/",
-          "Sec-Ch-Ua":
-            '"Chromium";v="122", "Not(A:Brand";v="24", "Google Chrome";v="122"',
-          "Sec-Ch-Ua-Mobile": "?0",
-          "Sec-Ch-Ua-Platform": '"Windows"',
-          "Sec-Fetch-Dest": "document",
-          "Sec-Fetch-Mode": "navigate",
-          "Sec-Fetch-Site": "same-origin",
-          "User-Agent":
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.6261.95 Safari/537.36",
-        },
-        // 热榜需要整页渲染，命中挑战时用下面的 Puppeteer 回退，而不是临时页面 fetch
-        allowBrowserFallback: false,
-      });
+      console.log("通过 fetch 请求加载热榜页面...（15 秒超时后回退浏览器）");
+      let responseData: string;
+      try {
+        const response = await ZhihuRequest.fetch("https://www.zhihu.com/hot", {
+          method: "GET",
+          headers: {
+            Accept:
+              "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+            "Cache-Control": "no-cache",
+            Cookie: cleanCookie,
+            DNT: "1",
+            Pragma: "no-cache",
+            Referer: "https://www.zhihu.com/",
+            "Sec-Ch-Ua":
+              '"Chromium";v="122", "Not(A:Brand";v="24", "Google Chrome";v="122"',
+            "Sec-Ch-Ua-Mobile": "?0",
+            "Sec-Ch-Ua-Platform": '"Windows"',
+            "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Site": "same-origin",
+            "User-Agent":
+              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.6261.95 Safari/537.36",
+          },
+          // 热榜需要整页渲染，命中挑战时用下面的 Puppeteer 回退，而不是临时页面 fetch
+          allowBrowserFallback: false,
+          timeoutMs: 15000,
+        });
 
-      console.log(
-        `热榜页面请求状态: ${response.status}${
-          response.viaPage ? "（浏览器上下文）" : ""
-        }`
-      );
-
-      let responseData = response.text;
-
-      // 命中 EdgeOne 的 zse-ck 人机验证或风控时，回退到 Puppeteer 让浏览器自己完成挑战
-      if (response.isChallenge || response.status === 403) {
         console.log(
-          "热榜请求命中知乎人机验证/风控，回退到 Puppeteer 浏览器加载热榜页面..."
+          `热榜页面请求状态: ${response.status}${
+            response.viaPage ? "（浏览器上下文）" : ""
+          }`
         );
-        responseData = await this.fetchHotPageViaBrowser();
-      } else if (!response.ok) {
-        throw new Error(`请求热榜页面失败: ${response.status}`);
+
+        responseData = response.text;
+
+        // 命中 EdgeOne 的 zse-ck 人机验证或风控时，回退到 Puppeteer 让浏览器自己完成挑战
+        if (response.isChallenge || response.status === 403) {
+          console.log(
+            "热榜请求命中知乎人机验证/风控，回退到 Puppeteer 浏览器加载热榜页面..."
+          );
+          responseData = await this.fetchHotPageViaBrowser();
+        } else if (!response.ok) {
+          throw new Error(`请求热榜页面失败: ${response.status}`);
+        }
+      } catch (error) {
+        if (error instanceof ZhihuRequestTimeoutError) {
+          console.warn(
+            `热榜 fetch 请求超时（${error.timeoutMs}ms），回退到 Puppeteer 浏览器加载热榜页面...`
+          );
+          responseData = await this.fetchHotPageViaBrowser();
+        } else {
+          throw error;
+        }
       }
 
       const $ = cheerio.load(responseData);
